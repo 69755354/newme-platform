@@ -33,11 +33,11 @@ create temp table s49_before as
   select (select count(*) from public.tasks) as tasks, (select count(*) from public.notifications) as notifications;
 
 select pg_temp.expect(pg_temp.sqlstate_of(
-  $$insert into public.leads (customer_name, phone, source, source_channel, stage, quality) values ('S49 exhibition', '+971500000491', 'exhibition', 'exhibition', 'new', 'pending')$$) = 'ok', 'exhibition-accepted');
+  $$insert into public.leads (customer_name, phone, source, source_channel, stage, quality, next_action, next_followup_date) values ('S49 exhibition', '+971500000491', 'exhibition', 'exhibition', 'new', 'pending', 'call', current_date + 1)$$) = 'ok', 'exhibition-accepted');
 select pg_temp.expect(pg_temp.sqlstate_of(
-  $$insert into public.leads (customer_name, phone, source, stage, quality) values ('S49 bad source', '+971500000492', 'trade_fair', 'new', 'pending')$$) = '23514', 'unknown-source-refused');
+  $$insert into public.leads (customer_name, phone, source, stage, quality, next_action, next_followup_date) values ('S49 bad source', '+971500000492', 'trade_fair', 'new', 'pending', 'call', current_date + 1)$$) = '23514', 'unknown-source-refused');
 select pg_temp.expect(pg_temp.sqlstate_of(
-  $$insert into public.leads (customer_name, phone, source, stage, quality) values ('S49 whatsapp', '+971500000493', 'whatsapp', 'new', 'pending')$$) = 'ok', 'earlier-value-still-accepted');
+  $$insert into public.leads (customer_name, phone, source, stage, quality, next_action, next_followup_date) values ('S49 whatsapp', '+971500000493', 'whatsapp', 'new', 'pending', 'call', current_date + 1)$$) = 'ok', 'earlier-value-still-accepted');
 select pg_temp.expect((select count(*) = 1 from public.leads where source = 'exhibition' and customer_name = 'S49 exhibition'), 'exhibition-row-stored');
 select pg_temp.expect((select b.tasks = (select count(*) from public.tasks) and b.notifications = (select count(*) from public.notifications) from s49_before b), 'no-task-no-notification');
 

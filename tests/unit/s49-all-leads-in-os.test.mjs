@@ -131,6 +131,9 @@ test("the ingest route gives a new lead to the sheet owner, names the event and 
   const insert = route.slice(route.indexOf('if (d.action === "insert")'), route.indexOf('} else if (d.action === "update")'));
   assert.match(insert, /const ownerId = await ownerFor\(change\.sheet_owner\);\s+if \(ownerId\) row\.assigned_to = ownerId;/);
   assert.match(insert, /\(Exhibition: \$\{event\}\)/);
+  // the database follow-up rule also guards inserts: a created lead always carries a next action and a next follow-up date
+  assert.match(insert, /if \(!row\.next_action\) row\.next_action = "call";/);
+  assert.match(insert, /if \(!row\.next_followup_date\) row\.next_followup_date = .*addDaysToDateKey\(dubaiDateKey\(\) as string, 1\);/);
   assert.match(insert, /assigned_to: ownerId, created_at: createdAtIso/);
   assert.doesNotMatch(insert, /enqueue|whatsapp_capi|meta_crm/i, "no Meta / WhatsApp event on insert");
   assert.match(route, /\.eq\("is_active", true\)\.eq\("role", "sales"\)/);

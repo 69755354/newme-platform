@@ -147,8 +147,12 @@ test("inserts are off by default and capped; matched-only rows are held", async 
   const os = fakeOs([]); const w = world({ sales: [S1] });
   const r = await run(w, os);
   assert.equal(r.counts.held, 1); assert.equal(r.counts.would_insert, 1); assert.equal(r.counts.inserted, 0);
+  // S49: with inserts on, a row that exists only in a salesperson's tab is still held; the Lead Register row becomes the lead.
+  const os1 = fakeOs([], { DRIVE_SYNC_ALLOW_INSERT: "true" });
+  const r1 = await run(w, os1, ["--apply"]);
+  assert.equal(r1.applied.inserted, 0); assert.equal(r1.decisions[0].reason, "not_in_register");
   const os2 = fakeOs([], { DRIVE_SYNC_ALLOW_INSERT: "true" });
-  const r2 = await run(w, os2, ["--apply"]);
+  const r2 = await run(world({ sales: [S1], register: [{ Client: "Test Client", "Primary phone": "050 123 4567", "Master Lead ID": "WA-aaa111", "Dispatch status": "Delivered" }] }), os2, ["--apply"]);
   assert.equal(r2.applied.inserted, 1);
   assert.equal(os2.leads[0].import_fingerprint, fingerprintOf("WA-aaa111"));
 });
@@ -225,7 +229,7 @@ test("review fix 1: the ingest path is an exact external-auth path in the proxy"
 });
 
 test("review fix 2: an insert carries every Drive-owned part, hash committed last", () => {
-  const cfg = resolveConfig({ DRIVE_SYNC_ALLOW_INSERT: "true" });
+  const cfg = resolveConfig({ DRIVE_SYNC_ALLOW_INSERT: "true", DRIVE_SYNC_INSERT_SHEETS: "s" }); // S49: the test tab "s" stands in for the register
   const c = { key: "WA-n1", sheet: "s", row: 3, insertable: true, identity: { fingerprint: fingerprintOf("WA-n1"), phone_digits: "971501119999" }, owned: { quality: "poor", quality_reason: "no budget", next_action: "call back", next_followup_date: "2026-11-25" }, followup_text: "Day 1 feedback: x", first_contact_at: "2026-11-20T08:00:00.000Z", contact_rule: "pause", contact_days_filled: 1 };
   const d = decideChange(c, buildIndexes([]), cfg);
   assert.equal(d.action, "insert"); assert.equal(d.set.next_action, "call back"); assert.equal(d.set.poor_reason, "no budget");
@@ -285,7 +289,7 @@ test("follow-up 1: writeCost counts the field/unarchive update (update + feedbac
 });
 
 test("follow-up 2: two rows of the same new person in one batch insert once (phone or e-mail)", () => {
-  const cfg = resolveConfig({ DRIVE_SYNC_ALLOW_INSERT: "true" });
+  const cfg = resolveConfig({ DRIVE_SYNC_ALLOW_INSERT: "true", DRIVE_SYNC_INSERT_SHEETS: "s" }); // S49: the test tab "s" stands in for the register
   const a = { key: "WA-n1", sheet: "s", row: 2, insertable: true, identity: { fingerprint: fingerprintOf("WA-n1"), phone_digits: ph(1) }, owned: {} };
   const b = { ...a, key: "MKT-n1", row: 3, identity: { phone_digits: ph(1) } };
   const p = planBatch([a, b], [], cfg);

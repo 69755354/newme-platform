@@ -20,6 +20,7 @@ import { enqueueWebsiteQuoteForProgress, enqueueWhatsAppProgressWithDelivery } f
 import { INTAKE_MAX_AGE_MS, notifyNewLeadSafe } from "@/lib/lead-intake-notify.mjs";
 import { SYNC_SOURCE, bearerToken, claimTag, maskId, mergeDriveSync, planBatch, resolveConfig, resolveSheetOwner, tokenMatches, validateChange, validateClaims, writeCost } from "@/lib/drive-sync.mjs";
 import { isSystemAccount } from "@/lib/system-accounts.mjs";
+import { addDaysToDateKey, dubaiDateKey } from "@/lib/dubai-time.mjs";
 
 export const dynamic = "force-dynamic";
 const MAX_BODY_BYTES = 2_000_000;
@@ -132,6 +133,12 @@ export async function POST(request: NextRequest) {
           for (const col of INSERT_COLUMNS) if (f[col] !== undefined && f[col] !== null && f[col] !== "") row[col] = f[col];
           Object.assign(row, d.set);
           if (!row.source) row.source = "unknown_import";
+          // The database refuses a lead without a next action and a next follow-up date (trigger trg_enforce_followup, on insert
+          // too). Same defaults as every other intake: "call", tomorrow in Dubai; the sheet's own values win when it has them.
+          // No task is created by an insert (the task trigger only watches updates of the date).
+          if (!row.next_action) row.next_action = "call";
+          const sheetDate = String((change.owned as Json | undefined)?.next_followup_date ?? "");
+          if (!row.next_followup_date) row.next_followup_date = /^\d{4}-\d{2}-\d{2}$/.test(sheetDate) ? sheetDate : addDaysToDateKey(dubaiDateKey() as string, 1);
           const ownerId = await ownerFor(change.sheet_owner);
           if (ownerId) row.assigned_to = ownerId;
           const event = typeof change.intake_event === "string" ? change.intake_event.trim().slice(0, 40) : "";

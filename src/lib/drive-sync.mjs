@@ -56,7 +56,7 @@ export function parseSheetTime(raw) {
   if ((m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})[ T](\d{1,2}):(\d{2})(?::(\d{2}))?$/))) return dubai(m[1], m[2], m[3], m[4], m[5], m[6], "dubai_local");
   if ((m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/))) return dubai(m[1], m[2], m[3], 0, 0, 0, "date_only");
   if ((m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:\s+(\d{1,2}):(\d{2}))?$/))) return dubai(m[3], m[2], m[1], m[4] || 0, m[5] || 0, 0, m[4] ? "dmy_time" : "date_only");
-  if ((m = s.match(/^(\d{1,2})\s*(\d{1,2})月\s*(\d{4})$/))) return dubai(m[3], m[2], m[1], 0, 0, 0, "date_only");
+  if ((m = s.match(/^(\d{1,2})[-\s]*(\d{1,2})月[-\s]*(\d{4})$/))) return dubai(m[3], m[2], m[1], 0, 0, 0, "date_only");
   if ((m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})\s*(上午|下午)\s*(\d{1,2}):(\d{2})(?::(\d{2}))?$/))) { let h = Number(m[5]) % 12; if (m[4] === "下午") h += 12; return dubai(m[1], m[2], m[3], h, m[6], m[7] || 0, "zh_ampm"); }
   if ((m = s.match(/^(\d{1,2})-(\d{1,2})$/))) return dubai(2026, m[1], m[2], 0, 0, 0, "month_day_no_year");
   if (/^-?\d+(\.\d+)?$/.test(s)) { const n = Number(s); if (n < 40000 || n > 60000) return { iso: null, kind: "invalid" }; return { iso: new Date(Math.round((n - 25569) * 86400000) - 4 * 3600000).toISOString(), kind: "serial" }; }
@@ -65,8 +65,17 @@ export function parseSheetTime(raw) {
 
 // Lead quality values of the sheets -> OS values. "pending" (not assessed) is never written: it would blank a real value.
 export const QUALITY_MAP = { good: "good", normal: "normal", nurture: "normal", poor: "poor", low: "poor", invalid: "fake", fake: "fake", duplicate: "duplicate", "job seeker": "job_seeker", valid: "valid" };
-export const CHANNEL_SOURCE = { "fb form": "fb", facebook: "fb", "face book": "fb", "meta ads": "fb", instagram: "ins", ig: "ins", whatsapp: "whatsapp", referral: "referral", "self-developed": "offline", showroom: "show_room", "show room": "show_room", website: "website", "existing portfolio": "unknown_import", imported: "unknown_import", "company assigned": "unknown_import" };
+// S49: a contact collected at a trade show is an offline lead (owner decision: no new source value). The sheet's channel cell
+// carries the event name ("Big5"); it is kept on the lead as text (exhibitionEventOf -> note, timeline, drive_sync.intake_event).
+export const EXHIBITION_CHANNELS = Object.freeze(["big5", "big 5", "big5 exhibition", "big 5 exhibition", "exhibition", "expo", "trade show", "展会"]);
+export const CHANNEL_SOURCE = { "fb form": "fb", facebook: "fb", "face book": "fb", "meta ads": "fb", instagram: "ins", ig: "ins", whatsapp: "whatsapp", referral: "referral", "self-developed": "offline", showroom: "show_room", "show room": "show_room", website: "website", "existing portfolio": "unknown_import", imported: "unknown_import", "company assigned": "unknown_import",
+  ...Object.fromEntries(EXHIBITION_CHANNELS.map((c) => [c, "offline"])) };
 export const OS_SOURCES = new Set(["ins", "fb", "show_room", "whatsapp", "website", "offline", "referral", "other", "unknown_import", "unknown"]);
+/** Name of the trade show as typed in the sheet's channel cell ("Big5"); "" for any other channel. Short plain text only. */
+export const exhibitionEventOf = (rawChannel) => (EXHIBITION_CHANNELS.includes(key(rawChannel)) ? norm(rawChannel).replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, 40) : "");
+// S49: the only tab whose rows may become NEW leads (DRIVE_SYNC_ALLOW_INSERT=true). The Lead Register is where every lead is
+// logged; rows that exist only in a salesperson's or the market sheet stay held until somebody adds them to the register.
+export const DEFAULT_INSERT_SHEETS = Object.freeze(["lead_register"]);
 export const OWNED_FIELDS = Object.freeze(["quality", "quality_reason", "next_action", "next_followup_date"]); // Drive/sales owns these
 // Narrow, documented exception to OS ownership (PURCHASE-CAPI-20261120.md): a sheet row whose "Opportunity stage" says a
 // quotation was reported, with "Quote value AED" > 0, (a) stores leads.quotation_value (never over a value OS changed itself)
@@ -103,12 +112,14 @@ export function bearerToken(headers) {
   return (headers.get("authorization") ?? "").match(/^Bearer\s+([^\s]+)$/i)?.[1] ?? null;
 }
 
+const sheetList = (v) => { const l = String(v ?? "").split(",").map((x) => x.trim()).filter((x) => /^[a-z0-9_]{1,60}$/.test(x)); return l.length ? l : [...DEFAULT_INSERT_SHEETS]; };
 const FLAG = (v, d = false) => (v == null || v === "" ? d : String(v).toLowerCase() === "true");
 export function resolveConfig(env = process.env) {
   const n = (v, d) => { const x = Number(v); return Number.isFinite(x) && x > 0 ? Math.floor(x) : d; };
   return {
     enabled: FLAG(env.DRIVE_SYNC_INGEST_ENABLED, false),
     allowInsert: FLAG(env.DRIVE_SYNC_ALLOW_INSERT, false),
+    insertSheets: sheetList(env.DRIVE_SYNC_INSERT_SHEETS),
     allowUnarchive: FLAG(env.DRIVE_SYNC_ALLOW_UNARCHIVE, false),
     writeNextDate: FLAG(env.DRIVE_SYNC_WRITE_NEXT_DATE, false), // true makes the lead trigger create follow-up tasks
     maxChangesPerCall: n(env.DRIVE_SYNC_MAX_CHANGES_PER_CALL, DEFAULT_MAX_CHANGES_PER_CALL),
@@ -122,6 +133,8 @@ export function rowHashOf(change) {
   return sha(JSON.stringify([o.quality ?? "", o.quality_reason ?? "", o.next_action ?? "", o.next_followup_date ?? "", change.followup_text ?? "", change.contact_note ?? "", change.first_contact_at ?? "", change.contact_rule ?? "", key(change.opp_stage), moneyNumber(change.quote_value) ?? "", ...(nonEmpty(change.sheet_owner) ? [norm(change.sheet_owner)] : [])])); // owner only when present: rows without one keep their old hash
 }
 
+/** A lead the sync created from a trade-show row (drive_sync.intake_event holds the event name). It never sends Meta feedback. */
+const isExhibitionLead = (lead) => typeof lead?.drive_sync?.intake_event === "string" && lead.drive_sync.intake_event.trim() !== "";
 const nonEmpty = (v) => v !== null && v !== undefined && norm(v) !== "";
 const isFrozenFinal = (lead) => ["won", "lost"].includes(lead.final_status) || ["won", "lost"].includes(lead.stage);
 
@@ -135,6 +148,7 @@ export function validateChange(c) {
   if (c.owned != null && typeof c.owned !== "object") return "bad_owned";
   for (const f of ["opp_stage", "quote_value"]) if (c[f] != null && (typeof c[f] !== "string" && typeof c[f] !== "number" || String(c[f]).length > 60)) return `bad_${f}`;
   if (c.sheet_owner != null && (typeof c.sheet_owner !== "string" || c.sheet_owner.length > 60)) return "bad_sheet_owner";
+  if (c.intake_event != null && (typeof c.intake_event !== "string" || c.intake_event.length > 60)) return "bad_intake_event";
   for (const f of ["followup_text", "contact_note"]) if (c[f] != null && (typeof c[f] !== "string" || c[f].length > 8000)) return `bad_${f}`;
   if (c.identity != null && typeof c.identity !== "object") return "bad_identity";
   if (c.meta_ids != null) { if (typeof c.meta_ids !== "object" || Array.isArray(c.meta_ids)) return "bad_meta_ids"; for (const v of Object.values(c.meta_ids)) if (v != null && (typeof v !== "string" || v.length > 64)) return "bad_meta_ids"; }
@@ -210,6 +224,7 @@ export function decideChange(change, idx, cfg, claimed = new Map()) {
   if (!m.lead) {
     if (!change.insertable) return { action: "hold", reason: "not_in_os_match_only" };
     if (!cfg.allowInsert) return { action: "hold", reason: "insert_disabled", would: "insert" };
+    if (!(cfg.insertSheets ?? DEFAULT_INSERT_SHEETS).includes(change.sheet)) return { action: "hold", reason: "not_in_register" };
     if (!change.identity?.phone_digits && !change.identity?.email) return { action: "hold", reason: "no_identity" };
     // The same new person on two rows (same phone / e-mail / key) is inserted once; the other row is held.
     const ids = identityClaimsOf(change);
@@ -283,7 +298,8 @@ export function decideChange(change, idx, cfg, claimed = new Map()) {
     if (!prev?.quote_baseline) quotePatch = { state: "baseline_skipped", value: amount };
     else if (!prev?.quote_state) {
       const verdict = planSheetQuote({ lead, sheet: { amount }, firstSeenIso: new Date(cfg.nowMs ?? Date.now()).toISOString(), nowMs: cfg.nowMs ?? Date.now() });
-      if (verdict.action === "queue") { quote = { value: verdict.value, currency: verdict.currency, eventTime: verdict.eventTime, stage_pending: verdict.advanceStage }; quotePatch = { state: "queued", value: amount, at: new Date(verdict.eventTime * 1000).toISOString() }; }
+      if (isExhibitionLead(lead)) quotePatch = { state: "skipped_not_an_ad_lead", value: amount }; // S49: a trade-show contact never sends Meta feedback
+      else if (verdict.action === "queue") { quote = { value: verdict.value, currency: verdict.currency, eventTime: verdict.eventTime, stage_pending: verdict.advanceStage }; quotePatch = { state: "queued", value: amount, at: new Date(verdict.eventTime * 1000).toISOString() }; }
       else quotePatch = { state: `skipped_${verdict.reason}`, value: amount };
     } else quotePatch = { value: amount };
   }
@@ -292,7 +308,7 @@ export function decideChange(change, idx, cfg, claimed = new Map()) {
   // that time is inside Meta's 7-day window; an older (or undated) quote is recorded as not sendable, never sent stale.
   Object.assign(set, metaIds.set); fields.push(...Object.keys(metaIds.set)); conflicts.push(...metaIds.conflicts);
   let quoteLate = null; let quoteMeta = null;
-  if (metaIds.set.meta_leadgen_id && !prev?.quote_meta && !isFrozenFinal(lead) && !lead.archived) {
+  if (metaIds.set.meta_leadgen_id && !prev?.quote_meta && !isFrozenFinal(lead) && !lead.archived && !isExhibitionLead(lead)) {
     const amount = moneyNumber(change.quote_value) ?? (Number(lead.quotation_value) > 0 ? Number(lead.quotation_value) : null);
     if (amount && quote) quoteMeta = { state: "sent_with_quote", value: amount }; // the ordinary quote path sends it right after this write
     else if (amount) {
@@ -316,7 +332,7 @@ function notesOf(change) {
 }
 function rawPatchOf(change, hash, prev, osWon, q = {}, x = {}) {
   const owned = change.owned ?? {};
-  return { drive_sync: mergeDriveSync(prev, { row_hash: hash, synced_at: null /* the route stamps the write time */, key: change.key, sheet: change.sheet, row: change.row, quality_reason: owned.quality_reason, next_followup_date: owned.next_followup_date, contact_days_filled: change.contact_days_filled, first_contact_at: change.first_contact_at, contact_rule: change.contact_rule, sheet_owner: change.sheet_owner, source_modified_at: change.source_modified_at, os_won: osWon, quote_baseline: q.baseline === true || q.state !== undefined ? true : undefined, quote_state: q.state, quote_value: q.value, quote_at: q.at ?? change.quote_at, ids_filled: x.ids_filled?.length ? x.ids_filled : undefined, quote_meta: x.quote_meta, quote_meta_value: x.quote_meta_value, quote_meta_at: x.quote_meta_at }) };
+  return { drive_sync: mergeDriveSync(prev, { row_hash: hash, synced_at: null /* the route stamps the write time */, key: change.key, sheet: change.sheet, row: change.row, quality_reason: owned.quality_reason, next_followup_date: owned.next_followup_date, contact_days_filled: change.contact_days_filled, first_contact_at: change.first_contact_at, contact_rule: change.contact_rule, sheet_owner: change.sheet_owner, intake_event: change.intake_event, source_modified_at: change.source_modified_at, os_won: osWon, quote_baseline: q.baseline === true || q.state !== undefined ? true : undefined, quote_state: q.state, quote_value: q.value, quote_at: q.at ?? change.quote_at, ids_filled: x.ids_filled?.length ? x.ids_filled : undefined, quote_meta: x.quote_meta, quote_meta_value: x.quote_meta_value, quote_meta_at: x.quote_meta_at }) };
 }
 /** Merge new drive_sync metadata over the stored one: a blank sheet cell keeps the stored value instead of erasing it. */
 export function mergeDriveSync(prev, patch) {
@@ -391,4 +407,22 @@ export function planBatch(changes, leads, cfg, claims = null) {
     counts.conflicts += d.conflicts?.length ?? 0; counts.writes += writeCost(d);
   }
   return { decisions, counts, claims: Object.fromEntries(claimed) };
+}
+
+// ---------- S49: the sheet owner of a NEW lead ----------
+// Folded first name: lower case, letters only, doubled letters collapsed, so "Mohammed" (sheet) and "Mohamed" (account) agree.
+const ownerKey = (v) => (norm(v).toLowerCase().split(/[\s@._-]+/)[0] ?? "").replace(/[^\p{L}]/gu, "").replace(/(.)\1+/gu, "$1");
+/**
+ * OS account of the salesperson the sheet names, for a lead the sync is about to CREATE. Pure.
+ * Only an active account with role sales whose first name (or the first part of its e-mail name) is the sheet name, and only
+ * when exactly one account qualifies: anything else answers null and the lead stays unassigned with the sheet name recorded
+ * (drive_sync.sheet_owner). Never used for a lead that already exists: the OS owner of an existing lead is never changed here.
+ * profiles: [{ id, full_name, email, role, is_active, system? }]
+ */
+export function resolveSheetOwner(name, profiles) {
+  const want = ownerKey(name);
+  if (want.length < 3) return null;
+  const hits = (profiles ?? []).filter((p) => p && p.is_active === true && p.role === "sales" && p.system !== true
+    && (ownerKey(p.full_name) === want || ownerKey(String(p.email ?? "").split("@")[0]) === want));
+  return hits.length === 1 ? hits[0].id : null;
 }

@@ -13,7 +13,7 @@ export function emailKey(raw: unknown): string | null;
 export function parseSheetTime(raw: unknown): { iso: string | null; kind: string };
 export function tokenMatches(provided: unknown, expected: unknown): boolean;
 export function bearerToken(headers: Headers): string | null;
-export type DriveSyncConfig = { enabled: boolean; allowInsert: boolean; allowUnarchive: boolean; writeNextDate: boolean; maxChangesPerCall: number; maxWritesPerRun: number };
+export type DriveSyncConfig = { enabled: boolean; allowInsert: boolean; insertSheets?: string[]; allowUnarchive: boolean; writeNextDate: boolean; maxChangesPerCall: number; maxWritesPerRun: number };
 export function resolveConfig(env?: Record<string, string | undefined>): DriveSyncConfig;
 export function rowHashOf(change: DriveSyncRecord): string;
 export function validateChange(c: unknown): string | null;
@@ -23,5 +23,9 @@ export function decideChange(change: DriveSyncRecord, idx: DriveSyncRecord, cfg:
 export function writeCost(d: DriveSyncRecord): number;
 export function mergeDriveSync(prev: unknown, patch: DriveSyncRecord | null | undefined): DriveSyncRecord;
 export function claimTag(key: string): string;
+export const EXHIBITION_CHANNELS: readonly string[];
+export const DEFAULT_INSERT_SHEETS: readonly string[];
+export function exhibitionEventOf(rawChannel: unknown): string;
+export function resolveSheetOwner(name: unknown, profiles: DriveSyncRecord[] | null | undefined): string | null;
 export function validateClaims(c: unknown): string | null;
 export function planBatch(changes: DriveSyncRecord[], leads: DriveSyncRecord[], cfg: DriveSyncConfig, claims?: Record<string, string> | null): { decisions: { change: DriveSyncRecord; d: DriveSyncRecord }[]; counts: Record<string, number>; claims: Record<string, string> };

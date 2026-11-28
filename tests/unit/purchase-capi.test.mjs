@@ -206,6 +206,9 @@ test("WhatsApp quotation step queues QualifiedLead (table) and a valued Initiate
 });
 
 test("retry tool picks the delivery kind and sender from the stored payload", async () => {
+  // The retry tool stamps each attempt with the real clock, so the fixture is built around the real "now": with the fixed
+  // NOW of this file the stored events aged past Meta's 7-day window on 2026-11-27 and were (rightly) refused as stale.
+  const NOW = Math.floor(Date.now() / 1000) * 1000;
   const mk = (id, payload) => ({ id, event_data: { status: "pending", attempts: 0, queued_at: new Date(NOW - 3600e3).toISOString(), event_id: payload.data[0].event_id, payload } });
   const wa = buildWhatsAppCapiPayload({ eventId: "wa-quote:l1", wabaId: "123456", ctwaClid: "AfcT3sTcLiCkId_abc-123XYZ", eventName: "InitiateCheckout", eventTime: NOW / 1000 - 3600, value: 5, currency: "AED" });
   const web = buildWebsiteValuedPayload({ kind: "quote", leadEventId: "evt1", storedUserData: stored, value: 5, currency: "AED", eventTime: NOW / 1000 - 3600 });

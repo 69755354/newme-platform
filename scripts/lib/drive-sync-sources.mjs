@@ -89,7 +89,7 @@ export function buildLeadChanges(tabs, modified) {
     const first = parseSheetTime(pick("First contact at"));
     const channel = CHANNEL_SOURCE[lc(r?.["Intake channel"])] || CHANNEL_SOURCE[lc(s?.["Intake channel"])] || (master?.[1] === "META" ? "fb" : master?.[1] === "WA" ? "whatsapp" : "unknown_import");
     const received = parseSheetTime(r?.["Received at"]);
-    // S49: a trade-show row ("Big5" in the channel cell) is source exhibition, never whatsapp / an ad lead, whatever its id prefix.
+    // S49: a trade-show row ("Big5" in the channel cell) is an offline lead, never whatsapp / an ad lead, whatever its id prefix.
     const event = exhibitionEventOf(r?.["Intake channel"]) || exhibitionEventOf(s?.["Intake channel"]);
     const context = pick("Requirement / Context");
     const owned = { quality: q && q !== "pending" ? q : undefined, quality_reason: pick("Quality reason") || undefined, next_action: (norm(s?.["Next action"]) || norm(r?.["Next action"])) || undefined, next_followup_date: dubaiDate(nextDate.iso) || undefined };

@@ -1,11 +1,11 @@
-// S49 "every lead lives in OS with its source written down": trade-show rows become source exhibition (never an ad lead),
+// S49 "every lead lives in OS with its source written down": trade-show rows become offline leads that keep the event name (never an ad lead),
 // only Lead Register rows may become new leads, the sheet owner of a NEW lead maps to one active sales account or to nobody,
 // and an exhibition lead never produces Meta feedback. Pure rules + source-level checks of the ingest route. No network, no database.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { buildChanges, toTab, SOURCES } from "../../scripts/lib/drive-sync-sources.mjs";
-import { CHANNEL_SOURCE, DEFAULT_INSERT_SHEETS, EXHIBITION_SOURCE, OS_SOURCES, buildIndexes, decideChange, exhibitionEventOf, parseSheetTime, planBatch, resolveConfig, resolveSheetOwner, validateChange } from "../../src/lib/drive-sync.mjs";
+import { CHANNEL_SOURCE, DEFAULT_INSERT_SHEETS, EXHIBITION_CHANNELS, OS_SOURCES, buildIndexes, decideChange, exhibitionEventOf, parseSheetTime, planBatch, resolveConfig, resolveSheetOwner, validateChange } from "../../src/lib/drive-sync.mjs";
 import { isAdLead } from "../../src/lib/ads-leads.mjs";
 
 const read = (p) => readFileSync(new URL(`../../${p}`, import.meta.url), "utf8");
@@ -19,19 +19,20 @@ const changesOf = (register, sales = []) => buildChanges({
 }, {});
 const ON = resolveConfig({ DRIVE_SYNC_ALLOW_INSERT: "true" });
 
-test("sheet channel values of a trade show map to the exhibition source", () => {
-  for (const raw of ["Big5", "big5", " BIG 5 ", "Exhibition", "展会", "Big5 Exhibition", "Expo"]) assert.equal(CHANNEL_SOURCE[raw.trim().toLowerCase()], "exhibition", raw);
-  assert.ok(OS_SOURCES.has("exhibition"));
-  assert.equal(EXHIBITION_SOURCE, "exhibition");
+test("sheet channel values of a trade show map to the existing offline source (no new source value)", () => {
+  for (const raw of ["Big5", "big5", " BIG 5 ", "Exhibition", "展会", "Big5 Exhibition", "Expo"]) assert.equal(CHANNEL_SOURCE[raw.trim().toLowerCase()], "offline", raw);
+  assert.ok(EXHIBITION_CHANNELS.includes("big5") && EXHIBITION_CHANNELS.includes("展会"));
+  assert.ok(OS_SOURCES.has("offline")); assert.equal(OS_SOURCES.has("exhibition"), false);
+  assert.equal(OS_SOURCES.size, 10); // the ten values the database check allows: nothing added
   assert.equal(exhibitionEventOf(" Big5 "), "Big5");
   assert.equal(exhibitionEventOf("WhatsApp"), "");
   assert.equal(exhibitionEventOf(""), "");
 });
 
-test("a Big5 register row with a WA- id becomes an exhibition lead that keeps the event name, not a WhatsApp lead", () => {
+test("a Big5 register row with a WA- id becomes an offline lead that keeps the event name, not a WhatsApp lead", () => {
   const [c] = changesOf([BIG5], [{ Client: "Visitor One", "Phone / WhatsApp": "050 111 2233", "Lead key": BIG5["Master Lead ID"] }]);
-  assert.equal(c.insert_fields.source, "exhibition");
-  assert.equal(c.insert_fields.source_channel, "exhibition");
+  assert.equal(c.insert_fields.source, "offline");
+  assert.equal(c.insert_fields.source_channel, "exhibition"); // free-text tag, keeps it out of the WhatsApp views
   assert.equal(c.intake_event, "Big5");
   assert.equal(c.insert_fields.notes, "Exhibition: Big5 | villa automation");
   assert.equal(c.sheet_owner, "Faizan"); // owner of the sales tab the row sits in
@@ -117,7 +118,7 @@ test("a quote reported later on an exhibition lead is stored but never queued fo
   const quoted = changesOf([{ ...BIG5, "Opportunity stage": "Quotation reported", "Quote value AED": "45000" }])[0];
   const base = { id: "L1", phone: "+971501112233", archived: false, stage: "contacted", final_status: null, quality: "pending", quotation_value: null, updated_at: "2026-11-27T00:00:00.000Z", drive_sync: { row_hash: "old", quote_baseline: true, synced_at: "2026-11-27T00:00:00.000Z" } };
   const cfg = { ...ON, nowMs: Date.parse("2026-11-28T12:00:00Z") };
-  const expo = decideChange(quoted, buildIndexes([{ ...base, source: "exhibition" }]), cfg, new Map());
+  const expo = decideChange(quoted, buildIndexes([{ ...base, source: "offline", drive_sync: { ...base.drive_sync, intake_event: "Big5" } }]), cfg, new Map());
   assert.equal(expo.action, "update");
   assert.equal(expo.quote, undefined);
   assert.equal(expo.set.quotation_value, 45000);
@@ -130,7 +131,7 @@ test("the ingest route gives a new lead to the sheet owner, names the event and 
   const route = read("src/app/api/sync/drive-ingest/route.ts");
   const insert = route.slice(route.indexOf('if (d.action === "insert")'), route.indexOf('} else if (d.action === "update")'));
   assert.match(insert, /const ownerId = await ownerFor\(change\.sheet_owner\);\s+if \(ownerId\) row\.assigned_to = ownerId;/);
-  assert.match(insert, /\(Exhibition: \$\{event\}\)/);
+  assert.match(insert, /`Exhibition lead: \$\{event\} \(created from the Lead Register\)`/); // the timeline entry sales see on the lead page
   // the database follow-up rule also guards inserts: a created lead always carries a next action and a next follow-up date
   assert.match(insert, /if \(!row\.next_action\) row\.next_action = "call";/);
   assert.match(insert, /if \(!row\.next_followup_date\) row\.next_followup_date = .*addDaysToDateKey\(dubaiDateKey\(\) as string, 1\);/);
@@ -138,25 +139,12 @@ test("the ingest route gives a new lead to the sheet owner, names the event and 
   assert.doesNotMatch(insert, /enqueue|whatsapp_capi|meta_crm/i, "no Meta / WhatsApp event on insert");
   assert.match(route, /\.eq\("is_active", true\)\.eq\("role", "sales"\)/);
   assert.match(route, /system: isSystemAccount\(p\)/);
-  assert.match(route, /const LEAD_COLUMNS = "id, source, /); // the planner needs the source for the exhibition rule
   const update = route.slice(route.indexOf('} else if (d.action === "update")'), route.indexOf('} else if (d.action === "rehash")'));
   assert.doesNotMatch(update, /assigned_to/, "an existing lead's owner is never written by the sync");
 });
 
-test("Exhibition is selectable and labelled in English in both languages", () => {
-  assert.equal((read("src/lib/i18n/translations.ts").match(/^\s+exhibition: "Exhibition",$/gm) ?? []).length, 2); // en and zh: the label stays English
-  for (const p of ["src/app/(dashboard)/leads/[id]/LeadCustomerProfile.tsx", "src/components/QuickCreateLeadDialog.tsx", "src/app/api/leads/route.ts", "src/app/api/dashboard/lead-sources/route.ts"]) assert.ok(read(p).includes('"exhibition"'), p);
-  assert.ok(read("src/app/(dashboard)/leads/new/page.tsx").includes('value="exhibition"'));
-  for (const p of ["src/app/api/leads/import/preview/route.ts", "src/app/api/leads/import/confirm/route.ts"]) assert.ok(read(p).includes('return "exhibition"'), p);
-});
-
-test("the database accepts the new source: migration, manifest entry and CI database test", () => {
-  const sql = read("supabase/migrations/20261128100000_s49_lead_source_exhibition.sql");
-  const list = sql.slice(sql.indexOf("add constraint leads_source_check"), sql.indexOf("notify pgrst"));
-  for (const v of ["ins", "fb", "show_room", "whatsapp", "website", "offline", "referral", "other", "unknown_import", "unknown", "exhibition"]) assert.ok(list.includes(`'${v}'`), v);
-  assert.doesNotMatch(sql.replace(/^--.*$/gm, ""), /\b(update|delete|insert)\b/i, "no row is written");
+test("no new source value and no migration: the source lists and the database check are untouched", () => {
+  for (const p of ["src/app/(dashboard)/leads/[id]/LeadCustomerProfile.tsx", "src/components/QuickCreateLeadDialog.tsx", "src/app/api/leads/route.ts", "src/lib/i18n/translations.ts"]) assert.equal(read(p).includes("exhibition"), false, p);
   const manifest = JSON.parse(read("infra/release/release-manifest.json"));
-  assert.equal(manifest.deferred_contract.at(-1).file, "20261128100000_s49_lead_source_exhibition.sql");
-  assert.equal(manifest.posture.deferred_contract.predicates.at(-1).name, "s49-lead-source-exhibition");
-  assert.match(read(".github/workflows/ci.yml"), /tests\/database\/s49-lead-source-exhibition\.sql/);
+  assert.equal(manifest.deferred_contract.some((x) => /exhibition/.test(x.file)), false);
 });

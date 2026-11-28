@@ -52,7 +52,6 @@ const SOURCE_COLORS: Record<string, string> = {
   ins: "#E1306C",
   fb: "#1877F2",
   show_room: "#B87333",
-  exhibition: "#0EA5A4",
   whatsapp: "#22C55E",
   website: "#8B5CF6",
   offline: "#C48A52",

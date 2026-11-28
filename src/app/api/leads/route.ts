@@ -28,7 +28,7 @@ import type { Database } from "@/types/database";
 
 export const dynamic = "force-dynamic";
 
-const SOURCES = ["offline", "whatsapp", "ins", "fb", "show_room", "exhibition", "website", "referral", "other"];
+const SOURCES = ["offline", "whatsapp", "ins", "fb", "show_room", "website", "referral", "other"];
 const OVERRIDE_ROLES = ["admin", "boss", "operator"];
 
 export async function POST(request: NextRequest) {

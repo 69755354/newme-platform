@@ -23,7 +23,7 @@ export function decideChange(change: DriveSyncRecord, idx: DriveSyncRecord, cfg:
 export function writeCost(d: DriveSyncRecord): number;
 export function mergeDriveSync(prev: unknown, patch: DriveSyncRecord | null | undefined): DriveSyncRecord;
 export function claimTag(key: string): string;
-export const EXHIBITION_SOURCE: string;
+export const EXHIBITION_CHANNELS: readonly string[];
 export const DEFAULT_INSERT_SHEETS: readonly string[];
 export function exhibitionEventOf(rawChannel: unknown): string;
 export function resolveSheetOwner(name: unknown, profiles: DriveSyncRecord[] | null | undefined): string | null;

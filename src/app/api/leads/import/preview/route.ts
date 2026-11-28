@@ -42,7 +42,6 @@ function mapSource(raw: string): string {
   if (["instagram", "instgram", "ins", "meta_ads", "meta ads", "meta"].includes(s)) return "ins";
   if (["facebook", "fb"].includes(s)) return "fb";
   if (["show room", "show_room", "showroom"].includes(s)) return "show_room";
-  if (["exhibition", "expo", "trade show", "big5", "big 5", "展会"].includes(s)) return "exhibition";
   if (["whatsapp", "website", "offline", "referral", "other", "unknown"].includes(s)) return s;
   return "unknown";
 }

@@ -33,7 +33,6 @@ const SOURCE_OPTIONS = [
   { value: "ins", labelKey: "sourceLabels.ins" },
   { value: "fb", labelKey: "sourceLabels.fb" },
   { value: "show_room", labelKey: "sourceLabels.show_room" },
-  { value: "exhibition", labelKey: "sourceLabels.exhibition" },
   { value: "website", labelKey: "common.website" },
   { value: "offline", labelKey: "common.offline" },
   { value: "referral", labelKey: "common.referral" },

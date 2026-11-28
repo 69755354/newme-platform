@@ -65,13 +65,14 @@ export function parseSheetTime(raw) {
 
 // Lead quality values of the sheets -> OS values. "pending" (not assessed) is never written: it would blank a real value.
 export const QUALITY_MAP = { good: "good", normal: "normal", nurture: "normal", poor: "poor", low: "poor", invalid: "fake", fake: "fake", duplicate: "duplicate", "job seeker": "job_seeker", valid: "valid" };
+// S49: a contact collected at a trade show is an offline lead (owner decision: no new source value). The sheet's channel cell
+// carries the event name ("Big5"); it is kept on the lead as text (exhibitionEventOf -> note, timeline, drive_sync.intake_event).
+export const EXHIBITION_CHANNELS = Object.freeze(["big5", "big 5", "big5 exhibition", "big 5 exhibition", "exhibition", "expo", "trade show", "展会"]);
 export const CHANNEL_SOURCE = { "fb form": "fb", facebook: "fb", "face book": "fb", "meta ads": "fb", instagram: "ins", ig: "ins", whatsapp: "whatsapp", referral: "referral", "self-developed": "offline", showroom: "show_room", "show room": "show_room", website: "website", "existing portfolio": "unknown_import", imported: "unknown_import", "company assigned": "unknown_import",
-  // S49: a contact collected at a trade show is its own source. The sheet cell keeps the event name ("Big5"); see exhibitionEventOf.
-  big5: "exhibition", "big 5": "exhibition", "big5 exhibition": "exhibition", "big 5 exhibition": "exhibition", exhibition: "exhibition", expo: "exhibition", "trade show": "exhibition", "展会": "exhibition" };
-export const OS_SOURCES = new Set(["ins", "fb", "show_room", "whatsapp", "website", "offline", "referral", "other", "unknown_import", "unknown", "exhibition"]);
-export const EXHIBITION_SOURCE = "exhibition";
+  ...Object.fromEntries(EXHIBITION_CHANNELS.map((c) => [c, "offline"])) };
+export const OS_SOURCES = new Set(["ins", "fb", "show_room", "whatsapp", "website", "offline", "referral", "other", "unknown_import", "unknown"]);
 /** Name of the trade show as typed in the sheet's channel cell ("Big5"); "" for any other channel. Short plain text only. */
-export const exhibitionEventOf = (rawChannel) => (CHANNEL_SOURCE[key(rawChannel)] === EXHIBITION_SOURCE ? norm(rawChannel).replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, 40) : "");
+export const exhibitionEventOf = (rawChannel) => (EXHIBITION_CHANNELS.includes(key(rawChannel)) ? norm(rawChannel).replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, 40) : "");
 // S49: the only tab whose rows may become NEW leads (DRIVE_SYNC_ALLOW_INSERT=true). The Lead Register is where every lead is
 // logged; rows that exist only in a salesperson's or the market sheet stay held until somebody adds them to the register.
 export const DEFAULT_INSERT_SHEETS = Object.freeze(["lead_register"]);
@@ -132,6 +133,8 @@ export function rowHashOf(change) {
   return sha(JSON.stringify([o.quality ?? "", o.quality_reason ?? "", o.next_action ?? "", o.next_followup_date ?? "", change.followup_text ?? "", change.contact_note ?? "", change.first_contact_at ?? "", change.contact_rule ?? "", key(change.opp_stage), moneyNumber(change.quote_value) ?? "", ...(nonEmpty(change.sheet_owner) ? [norm(change.sheet_owner)] : [])])); // owner only when present: rows without one keep their old hash
 }
 
+/** A lead the sync created from a trade-show row (drive_sync.intake_event holds the event name). It never sends Meta feedback. */
+const isExhibitionLead = (lead) => typeof lead?.drive_sync?.intake_event === "string" && lead.drive_sync.intake_event.trim() !== "";
 const nonEmpty = (v) => v !== null && v !== undefined && norm(v) !== "";
 const isFrozenFinal = (lead) => ["won", "lost"].includes(lead.final_status) || ["won", "lost"].includes(lead.stage);
 
@@ -295,7 +298,7 @@ export function decideChange(change, idx, cfg, claimed = new Map()) {
     if (!prev?.quote_baseline) quotePatch = { state: "baseline_skipped", value: amount };
     else if (!prev?.quote_state) {
       const verdict = planSheetQuote({ lead, sheet: { amount }, firstSeenIso: new Date(cfg.nowMs ?? Date.now()).toISOString(), nowMs: cfg.nowMs ?? Date.now() });
-      if (lead.source === EXHIBITION_SOURCE) quotePatch = { state: "skipped_not_an_ad_lead", value: amount }; // S49: a trade-show contact never sends Meta feedback
+      if (isExhibitionLead(lead)) quotePatch = { state: "skipped_not_an_ad_lead", value: amount }; // S49: a trade-show contact never sends Meta feedback
       else if (verdict.action === "queue") { quote = { value: verdict.value, currency: verdict.currency, eventTime: verdict.eventTime, stage_pending: verdict.advanceStage }; quotePatch = { state: "queued", value: amount, at: new Date(verdict.eventTime * 1000).toISOString() }; }
       else quotePatch = { state: `skipped_${verdict.reason}`, value: amount };
     } else quotePatch = { value: amount };
@@ -305,7 +308,7 @@ export function decideChange(change, idx, cfg, claimed = new Map()) {
   // that time is inside Meta's 7-day window; an older (or undated) quote is recorded as not sendable, never sent stale.
   Object.assign(set, metaIds.set); fields.push(...Object.keys(metaIds.set)); conflicts.push(...metaIds.conflicts);
   let quoteLate = null; let quoteMeta = null;
-  if (metaIds.set.meta_leadgen_id && !prev?.quote_meta && !isFrozenFinal(lead) && !lead.archived && lead.source !== EXHIBITION_SOURCE) {
+  if (metaIds.set.meta_leadgen_id && !prev?.quote_meta && !isFrozenFinal(lead) && !lead.archived && !isExhibitionLead(lead)) {
     const amount = moneyNumber(change.quote_value) ?? (Number(lead.quotation_value) > 0 ? Number(lead.quotation_value) : null);
     if (amount && quote) quoteMeta = { state: "sent_with_quote", value: amount }; // the ordinary quote path sends it right after this write
     else if (amount) {

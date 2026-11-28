@@ -25,7 +25,7 @@ import { addDaysToDateKey, dubaiDateKey } from "@/lib/dubai-time.mjs";
 export const dynamic = "force-dynamic";
 const MAX_BODY_BYTES = 2_000_000;
 const CALLS_PER_MINUTE = 30;
-const LEAD_COLUMNS = "id, source, import_fingerprint, meta_leadgen_id, campaign_id, adset_id, ad_id, phone, email, archived, stage, final_status, quality, quotation_value, next_action, next_followup_date, poor_reason, updated_at, drive_sync:raw_import_data->drive_sync";
+const LEAD_COLUMNS = "id, import_fingerprint, meta_leadgen_id, campaign_id, adset_id, ad_id, phone, email, archived, stage, final_status, quality, quotation_value, next_action, next_followup_date, poor_reason, updated_at, drive_sync:raw_import_data->drive_sync";
 const SIDE_EFFECT_TABLES = ["notifications", "tasks", "meta_crm_stage_events", "whatsapp_capi_events"] as const;
 // A fresh sheet quote is the one allowed side effect: at most one form-lead event and two WhatsApp queue rows per quote.
 const QUOTE_EVENT_ROWS: Record<string, number> = { meta_crm_stage_events: 1, whatsapp_capi_events: 2 };
@@ -147,7 +147,7 @@ export async function POST(request: NextRequest) {
           const { data, error } = await supabaseAdmin.from("leads").insert(row).select("id").single();
           if (error || !data) throw new Error("insert_failed");
           for (const n of d.notes ?? []) { if (await upsertNote(data.id, n, runId)) applied.notes += 1; else throw new Error("note_failed"); }
-          if (!(await insertNote(data.id, { import_key: `${change.key}/drive-sync/${String(d.row_hash).slice(0, 16)}`, type: "note", content: `Drive sync: lead created from sheet row${event ? ` (Exhibition: ${event})` : ""}` }, runId))) throw new Error("sync_note_failed");
+          if (!(await insertNote(data.id, { import_key: `${change.key}/drive-sync/${String(d.row_hash).slice(0, 16)}`, type: "note", content: event ? `Exhibition lead: ${event} (created from the Lead Register)` : "Drive sync: lead created from sheet row" }, runId))) throw new Error("sync_note_failed");
           // synced_at is stamped at the commit itself, so the updated_at bump of this write stays inside the tolerance.
           const { error: hashErr } = await supabaseAdmin.from("leads").update({ raw_import_data: { drive_sync: { ...d.raw_patch.drive_sync, synced_at: new Date().toISOString(), inserted_by: SYNC_SOURCE } } }).eq("id", data.id);
           if (hashErr) throw new Error("hash_commit_failed");

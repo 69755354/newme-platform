@@ -324,12 +324,6 @@
       "version": "20261126000300",
       "file": "20261126000300_s46_quotation_value_currency_and_lock.sql",
       "sha256": "58daac00240afd9e666431755d0abc277ecc744b0f62e8995aff6753de15aebc"
-    },
-    {
-      "$comment": "S49 (all leads in OS): check constraint leads_source_check on public.leads replaced by the same list plus 'exhibition' (trade-show contacts get their own source). No row written; no column, policy, routine, trigger or grant changes.",
-      "version": "20261128100000",
-      "file": "20261128100000_s49_lead_source_exhibition.sql",
-      "sha256": "43f20bab6bfc4d7df34912f280768b317dcdb3fae1a72ace02ddbb9f4978467f"
     }
   ],
   "companions": [
@@ -740,11 +734,6 @@
           "name": "s46-quotation-value-currency-and-lock",
           "expect": true,
           "sql": "SELECT coalesce((SELECT count(*)=1 AND bool_and(p.prosecdef) AND bool_and(p.proconfig @> ARRAY['search_path=pg_catalog, public, pg_temp']::text[]) AND bool_and(p.prosrc LIKE '%for update%') AND bool_and(NOT has_function_privilege('anon',p.oid,'EXECUTE')) AND bool_and(NOT has_function_privilege('authenticated',p.oid,'EXECUTE')) FROM pg_catalog.pg_proc p WHERE p.oid=to_regprocedure('public.sync_lead_quotation_value(uuid,numeric)')) AND (SELECT count(*)=1 AND bool_and(pg_catalog.pg_get_triggerdef(t.oid) LIKE '%currency%') FROM pg_catalog.pg_trigger t WHERE t.tgname='trg_contract_sync_lead_value' AND t.tgenabled='O' AND NOT t.tgisinternal),false)"
-        },
-        {
-          "name": "s49-lead-source-exhibition",
-          "expect": true,
-          "sql": "SELECT coalesce((SELECT count(*)=1 AND bool_and(c.convalidated) AND bool_and(pg_catalog.pg_get_constraintdef(c.oid) LIKE '%''exhibition''%') FROM pg_catalog.pg_constraint c WHERE c.conrelid='public.leads'::regclass AND c.conname='leads_source_check' AND c.contype='c'),false)"
         }
       ]
     }

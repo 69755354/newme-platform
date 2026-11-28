@@ -141,7 +141,7 @@ test("the ingest route gives a new lead to the sheet owner, names the event and 
   assert.match(route, /\.eq\("is_active", true\)\.eq\("role", "sales"\)/);
   assert.match(route, /system: isSystemAccount\(p\)/);
   const update = route.slice(route.indexOf('} else if (d.action === "update")'), route.indexOf('} else if (d.action === "rehash")'));
-  assert.doesNotMatch(update, /assigned_to/, "an existing lead's owner is never written by the sync");
+  assert.doesNotMatch(update, /assigned_to/, "the update of an existing lead never writes its owner (the S50 fill of an EMPTY owner is a separate, conditional write)");
 });
 
 test("no new source value and no migration: the source lists and the database check are untouched", () => {

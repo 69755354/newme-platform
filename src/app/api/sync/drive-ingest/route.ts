@@ -25,13 +25,15 @@ import { addDaysToDateKey, dubaiDateKey } from "@/lib/dubai-time.mjs";
 export const dynamic = "force-dynamic";
 const MAX_BODY_BYTES = 2_000_000;
 const CALLS_PER_MINUTE = 30;
-const LEAD_COLUMNS = "id, import_fingerprint, meta_leadgen_id, campaign_id, adset_id, ad_id, phone, email, archived, stage, final_status, quality, quotation_value, next_action, next_followup_date, poor_reason, updated_at, drive_sync:raw_import_data->drive_sync";
+const LEAD_COLUMNS = "id, assigned_to, import_fingerprint, meta_leadgen_id, campaign_id, adset_id, ad_id, phone, email, archived, stage, final_status, quality, quotation_value, next_action, next_followup_date, poor_reason, updated_at, drive_sync:raw_import_data->drive_sync";
 const SIDE_EFFECT_TABLES = ["notifications", "tasks", "meta_crm_stage_events", "whatsapp_capi_events"] as const;
 // A fresh sheet quote is the one allowed side effect: at most one form-lead event and two WhatsApp queue rows per quote.
 const QUOTE_EVENT_ROWS: Record<string, number> = { meta_crm_stage_events: 1, whatsapp_capi_events: 2 };
 // S35: a sheet row that becomes a NEW lead pings its owner, or the dispatchers when it has none. S49: a new lead is given to the
-// salesperson the sheet names when exactly one active sales account carries that name (resolveSheetOwner); an existing lead's
-// owner is never changed by the sync, and nothing is dispatched, reassigned or sent to Meta for a created lead. History rows
+// salesperson the sheet names when exactly one active sales account carries that name (resolveSheetOwner). S50: an existing open
+// lead whose OS owner is EMPTY is given to that same account (planOwnerFill; the write itself is conditional on the owner still
+// being empty); an owner already set in OS is never changed by the sync. A fill writes the owner and one timeline note: no
+// notification, no task, no dispatch call, nothing to Meta. Nothing is dispatched or sent to Meta for a created lead. History rows
 // (created_at older than 24h) are skipped by the helper; at most this many pings per run so a first sync cannot flood the bell.
 const MAX_NEW_LEAD_PINGS_PER_RUN = 10;
 const INSERT_COLUMNS = ["customer_name", "phone", "email", "source", "source_channel", "source_platform", "meta_leadgen_id", "campaign_id", "adset_id", "ad_id", "campaign_name", "ad_name", "location", "notes", "created_at"];
@@ -96,8 +98,11 @@ export async function POST(request: NextRequest) {
       supabaseAdmin.from("leads").select(LEAD_COLUMNS, withCount ? { count: "exact" } : undefined).order("id").range(from, to));
     if (leadErr || truncated) throw new Error("lead_query_failed");
     // claims: leads claimed / new people reserved by earlier batches of this run (returned below, sent back by the reader).
-    const plan = planBatch(changes as Json[], (leadRows ?? []) as Json[], cfg, (body.claims ?? null) as Record<string, string> | null);
-    const summary = plan.decisions.map(({ change, d }) => ({ key: maskId(change.key), sheet: change.sheet, row: change.row, action: d.action, reason: d.reason ?? null, fields: d.fields ?? [], conflicts: d.conflicts ?? [] }));
+    // Accounts a lead may be given to (read once per call). A failed read means no lead is given to anybody in this call.
+    const { data: salesRows, error: salesErr } = await supabaseAdmin.from("profiles").select("id, full_name, email, role, is_active").eq("is_active", true).eq("role", "sales");
+    const ownerProfiles: Json[] = salesErr ? [] : ((salesRows ?? []) as Json[]).map((p) => ({ ...p, system: isSystemAccount(p) }));
+    const plan = planBatch(changes as Json[], (leadRows ?? []) as Json[], cfg, (body.claims ?? null) as Record<string, string> | null, ownerProfiles);
+    const summary = plan.decisions.map(({ change, d }) => ({ key: maskId(change.key), sheet: change.sheet, row: change.row, action: d.action, reason: d.reason ?? null, fields: d.fields ?? [], conflicts: d.conflicts ?? [], ...(d.owner_fill ? { owner_fill: true } : {}) }));
     if (dryRun) return reply({ ok: true, dry_run: true, counts: plan.counts, decisions: summary, claims: plan.claims });
 
     // Fail closed: if the sync log cannot be written nothing is applied.
@@ -107,16 +112,23 @@ export async function POST(request: NextRequest) {
     if (plan.counts.writes > cfg.maxWritesPerRun) return reply({ error: "Planned writes exceed the cap", writes: plan.counts.writes, cap: cfg.maxWritesPerRun }, 413);
 
     const before = await sideEffectCounts();
-    const applied = { inserted: 0, updated: 0, rehashed: 0, notes: 0, failed: 0 };
-    // Accounts a new lead may be given to (read once, only when the batch creates leads). A failed read leaves leads unassigned.
-    let ownerProfiles: Json[] | null = null;
-    const ownerFor = async (name: unknown): Promise<string | null> => {
-      if (typeof name !== "string" || !name.trim()) return null;
-      if (!ownerProfiles) {
-        const { data, error } = await supabaseAdmin.from("profiles").select("id, full_name, email, role, is_active").eq("is_active", true).eq("role", "sales");
-        ownerProfiles = error ? [] : ((data ?? []) as Json[]).map((p) => ({ ...p, system: isSystemAccount(p) }));
+    const applied = { inserted: 0, updated: 0, rehashed: 0, notes: 0, failed: 0, owners_filled: 0 };
+    const ownerFor = async (name: unknown): Promise<string | null> => (typeof name === "string" && name.trim() ? (resolveSheetOwner(name, ownerProfiles) as string | null) : null);
+    // S50: give an existing lead without an OS owner to the sheet's owner. The write only lands while the owner is still empty
+    // (someone assigning it in OS in the meantime wins), then one timeline note. false = nothing written.
+    const fillOwner = async (leadId: string, fill: { assigned_to: string; restamp: boolean }, changeKey: string) => {
+      const patch: Json = { assigned_to: fill.assigned_to };
+      if (fill.restamp) {
+        const { data: cur, error: curErr } = await supabaseAdmin.from("leads").select("raw_import_data").eq("id", leadId).single();
+        if (curErr) throw new Error("read_failed");
+        const curRaw = ((cur?.raw_import_data as Json | null) ?? {});
+        patch.raw_import_data = { ...curRaw, drive_sync: { ...((curRaw.drive_sync as Json | null) ?? {}), synced_at: new Date().toISOString() } };
       }
-      return resolveSheetOwner(name, ownerProfiles) as string | null;
+      const { data: done, error } = await supabaseAdmin.from("leads").update(patch).eq("id", leadId).is("assigned_to", null).select("id");
+      if (error) throw new Error("owner_fill_failed");
+      if (!done?.length) return false;
+      if (!(await upsertNote(leadId, { import_key: `${changeKey}/drive-sync/owner-fill`, type: "note", content: "Drive sync: owner set from the sheet (the lead had no owner in OS)" }, runId))) throw new Error("owner_note_failed");
+      return true;
     };
     let quotesFired = 0;
     let stagesAdvanced = 0;
@@ -127,6 +139,12 @@ export async function POST(request: NextRequest) {
     for (const { change, d } of plan.decisions) {
       const k = maskId(change.key);
       try {
+        // Before the row's own writes: the hash commit of an update / rehash stamps synced_at after this owner write.
+        if (d.owner_fill && d.lead_id) {
+          const filled = await fillOwner(d.lead_id, d.owner_fill, String(change.key));
+          if (filled) applied.owners_filled += 1;
+          log({ event: "owner_fill", key: k, sheet: change.sheet, row: change.row, lead_id: d.lead_id, filled });
+        }
         if (d.action === "insert") {
           const f = (change.insert_fields ?? {}) as Json;
           const row: Json = { stage: "new", quality: (change.owned as Json | undefined)?.quality ?? "pending", import_fingerprint: (change.identity as Json | undefined)?.fingerprint ?? null };

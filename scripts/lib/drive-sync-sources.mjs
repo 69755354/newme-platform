@@ -111,6 +111,9 @@ export function buildLeadChanges(tabs, modified) {
       sheet_owner: sheetOwnerOf(r, s) || undefined,
       intake_event: event || undefined, // the event name shown on the lead ("Big5")
     };
+    // S49: a trade-show contact carries no advertising identity into OS, whatever the row's id or ad columns say: nothing
+    // that would make the ads pages count it or let a later stage change send Meta feedback for it.
+    if (event) { c.meta_ids = undefined; for (const f of ["meta_leadgen_id", "campaign_id", "adset_id", "ad_id", "campaign_name", "ad_name"]) c.insert_fields[f] = undefined; }
     if (!master) { c.hold_reason = "no_master_lead_id"; }
     return c;
   };

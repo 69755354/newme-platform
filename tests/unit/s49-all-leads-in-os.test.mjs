@@ -123,7 +123,8 @@ test("a quote reported later on an exhibition lead is stored but never queued fo
   assert.equal(expo.quote, undefined);
   assert.equal(expo.set.quotation_value, 45000);
   assert.equal(expo.raw_patch.drive_sync.quote_state, "skipped_not_an_ad_lead");
-  const ad = decideChange(quoted, buildIndexes([{ ...base, source: "whatsapp" }]), cfg, new Map());
+  const ordinary = changesOf([{ ...BIG5, "Intake channel": "WhatsApp", "Opportunity stage": "Quotation reported", "Quote value AED": "45000" }])[0];
+  const ad = decideChange(ordinary, buildIndexes([{ ...base, source: "whatsapp" }]), cfg, new Map());
   assert.ok(ad.quote, "an ordinary lead still queues its quote feedback");
 });
 
@@ -147,4 +148,26 @@ test("no new source value and no migration: the source lists and the database ch
   for (const p of ["src/app/(dashboard)/leads/[id]/LeadCustomerProfile.tsx", "src/components/QuickCreateLeadDialog.tsx", "src/app/api/leads/route.ts", "src/lib/i18n/translations.ts"]) assert.equal(read(p).includes("exhibition"), false, p);
   const manifest = JSON.parse(read("infra/release/release-manifest.json"));
   assert.equal(manifest.deferred_contract.some((x) => /exhibition/.test(x.file)), false);
+});
+
+test("review follow-up: an exhibition row never carries advertising ids into OS, even with a META- id and ad columns filled", () => {
+  const head = [...REG_HEAD, "Campaign ID", "Adset ID", "Ad ID", "Campaign", "Ad", "Source lead ID"];
+  const row = { ...BIG5, "Master Lead ID": "META-1234567890123456", "Campaign ID": "c:120200000000001", "Adset ID": "as:120200000000002", "Ad ID": "ag:120200000000003", Campaign: "Some campaign", Ad: "Some ad", "Source lead ID": "l:1234567890123456" };
+  const [c] = buildChanges({ lead_register: tabOf("lead_register", head, [row]) }, {});
+  assert.equal(c.intake_event, "Big5"); assert.equal(c.insert_fields.source, "offline");
+  for (const f of ["meta_leadgen_id", "campaign_id", "adset_id", "ad_id", "campaign_name", "ad_name"]) assert.equal(c.insert_fields[f], undefined, f);
+  assert.equal(c.meta_ids, undefined);
+  assert.equal(isAdLead({ source: c.insert_fields.source, ad_id: c.insert_fields.ad_id, ctwa_clid: null }), false);
+  // an ordinary row with the same columns still carries them
+  const [ad] = buildChanges({ lead_register: tabOf("lead_register", head, [{ ...row, "Intake channel": "FB Form" }]) }, {});
+  assert.equal(ad.insert_fields.ad_id, "120200000000003"); assert.ok(ad.meta_ids);
+});
+
+test("review follow-up: a lead that existed before, whose row now says Big5, sends no quote feedback either", () => {
+  const quoted = changesOf([{ ...BIG5, "Opportunity stage": "Quotation reported", "Quote value AED": "45000" }])[0];
+  const lead = { id: "L1", source: "whatsapp", phone: "+971501112233", archived: false, stage: "contacted", final_status: null, quality: "pending", quotation_value: null, updated_at: "2026-11-27T00:00:00.000Z", drive_sync: { row_hash: "old", quote_baseline: true, synced_at: "2026-11-27T00:00:00.000Z" } }; // no intake_event stored
+  const d = decideChange(quoted, buildIndexes([lead]), { ...ON, nowMs: Date.parse("2026-11-28T12:00:00Z") }, new Map());
+  assert.equal(d.action, "update"); assert.equal(d.quote, undefined);
+  assert.equal(d.raw_patch.drive_sync.quote_state, "skipped_not_an_ad_lead");
+  assert.equal(d.raw_patch.drive_sync.intake_event, "Big5"); // recorded with this write
 });

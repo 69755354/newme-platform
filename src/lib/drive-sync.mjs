@@ -133,7 +133,8 @@ export function rowHashOf(change) {
   return sha(JSON.stringify([o.quality ?? "", o.quality_reason ?? "", o.next_action ?? "", o.next_followup_date ?? "", change.followup_text ?? "", change.contact_note ?? "", change.first_contact_at ?? "", change.contact_rule ?? "", key(change.opp_stage), moneyNumber(change.quote_value) ?? "", ...(nonEmpty(change.sheet_owner) ? [norm(change.sheet_owner)] : [])])); // owner only when present: rows without one keep their old hash
 }
 
-/** A lead the sync created from a trade-show row (drive_sync.intake_event holds the event name). It never sends Meta feedback. */
+/** A lead the sync created from a trade-show row (drive_sync.intake_event holds the event name). It never sends Meta feedback;
+ * the same holds for any lead whose sheet row currently says it is a trade-show contact (change.intake_event). */
 const isExhibitionLead = (lead) => typeof lead?.drive_sync?.intake_event === "string" && lead.drive_sync.intake_event.trim() !== "";
 const nonEmpty = (v) => v !== null && v !== undefined && norm(v) !== "";
 const isFrozenFinal = (lead) => ["won", "lost"].includes(lead.final_status) || ["won", "lost"].includes(lead.stage);
@@ -298,7 +299,7 @@ export function decideChange(change, idx, cfg, claimed = new Map()) {
     if (!prev?.quote_baseline) quotePatch = { state: "baseline_skipped", value: amount };
     else if (!prev?.quote_state) {
       const verdict = planSheetQuote({ lead, sheet: { amount }, firstSeenIso: new Date(cfg.nowMs ?? Date.now()).toISOString(), nowMs: cfg.nowMs ?? Date.now() });
-      if (isExhibitionLead(lead)) quotePatch = { state: "skipped_not_an_ad_lead", value: amount }; // S49: a trade-show contact never sends Meta feedback
+      if (isExhibitionLead(lead) || nonEmpty(change.intake_event)) quotePatch = { state: "skipped_not_an_ad_lead", value: amount }; // S49: a trade-show contact never sends Meta feedback
       else if (verdict.action === "queue") { quote = { value: verdict.value, currency: verdict.currency, eventTime: verdict.eventTime, stage_pending: verdict.advanceStage }; quotePatch = { state: "queued", value: amount, at: new Date(verdict.eventTime * 1000).toISOString() }; }
       else quotePatch = { state: `skipped_${verdict.reason}`, value: amount };
     } else quotePatch = { value: amount };
@@ -308,7 +309,7 @@ export function decideChange(change, idx, cfg, claimed = new Map()) {
   // that time is inside Meta's 7-day window; an older (or undated) quote is recorded as not sendable, never sent stale.
   Object.assign(set, metaIds.set); fields.push(...Object.keys(metaIds.set)); conflicts.push(...metaIds.conflicts);
   let quoteLate = null; let quoteMeta = null;
-  if (metaIds.set.meta_leadgen_id && !prev?.quote_meta && !isFrozenFinal(lead) && !lead.archived && !isExhibitionLead(lead)) {
+  if (metaIds.set.meta_leadgen_id && !prev?.quote_meta && !isFrozenFinal(lead) && !lead.archived && !isExhibitionLead(lead) && !nonEmpty(change.intake_event)) {
     const amount = moneyNumber(change.quote_value) ?? (Number(lead.quotation_value) > 0 ? Number(lead.quotation_value) : null);
     if (amount && quote) quoteMeta = { state: "sent_with_quote", value: amount }; // the ordinary quote path sends it right after this write
     else if (amount) {

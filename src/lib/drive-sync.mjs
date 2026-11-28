@@ -381,22 +381,28 @@ export function validateClaims(c) {
 /** Number of database writes one decision costs, for the per-run cap. */
 export function writeCost(d) {
   if (d.action === "insert") return 3 + (d.notes?.length ?? 0); // lead insert + notes + sync note + hash commit
-  if (d.action === "rehash") return 1; // drive_sync commit only
+  if (d.action === "rehash") return 1 + ownerFillCost(d); // drive_sync commit only
   if (d.action === "update") { // field/unarchive update (only when there is one) + notes + sync note + hash commit
     const fieldUpdate = Object.keys(d.set ?? {}).length > 0 || d.unarchive ? 1 : 0;
-    return fieldUpdate + (d.notes?.length ?? 0) + 2;
+    return fieldUpdate + (d.notes?.length ?? 0) + 2 + ownerFillCost(d);
   }
-  return 0;
+  return ownerFillCost(d);
 }
+const ownerFillCost = (d) => (d.owner_fill && d.action !== "insert" ? 2 : 0); // owner write + its timeline note
 
 /**
  * Plan a whole batch: decisions + counts. Also used by the route for dry runs. `claims` carries the claimed leads and the
  * reserved new identities of earlier batches of the same run, so a lead matched from two batches is written once.
  */
-export function planBatch(changes, leads, cfg, claims = null) {
+export function planBatch(changes, leads, cfg, claims = null, owners = null) {
   const idx = buildIndexes(leads); const claimed = new Map(Object.entries(claims ?? {}));
   const decisions = changes.map((c) => ({ change: c, d: decideChange(c, idx, cfg, claimed) }));
-  const counts = { read: changes.length, matched: 0, inserted: 0, would_insert: 0, updated: 0, rehashed: 0, noop: 0, skipped: 0, held: 0, conflicts: 0, writes: 0, ids_leadgen: 0, ids_ads: 0, id_conflicts: 0, quotes_after_link: 0, quotes_not_sendable: 0 };
+  // S50: an existing lead nobody owns in OS takes the owner the sheet names (see planOwnerFill). Only with the accounts supplied.
+  if (owners) {
+    const byId = new Map(leads.map((l) => [l.id, l]));
+    for (const { change, d } of decisions) { const fill = planOwnerFill(change, d, byId.get(d.lead_id), owners); if (fill) d.owner_fill = fill; }
+  }
+  const counts = { read: changes.length, matched: 0, inserted: 0, would_insert: 0, updated: 0, rehashed: 0, noop: 0, skipped: 0, held: 0, conflicts: 0, writes: 0, ids_leadgen: 0, ids_ads: 0, id_conflicts: 0, quotes_after_link: 0, quotes_not_sendable: 0, owner_fills: 0 };
   for (const { d } of decisions) {
     if (d.ids_gained?.includes("meta_leadgen_id")) counts.ids_leadgen += 1;
     if (d.ids_gained?.some((f) => META_ID_AD_FIELDS.includes(f))) counts.ids_ads += 1;
@@ -405,7 +411,7 @@ export function planBatch(changes, leads, cfg, claims = null) {
     if (String(d.quote_meta_state ?? "").startsWith("not_sendable")) counts.quotes_not_sendable += 1;
     if (d.lead_id) counts.matched += 1;
     if (d.action === "insert") counts.inserted += 1; else if (d.action === "update") counts.updated += 1; else if (d.action === "rehash") counts.rehashed += 1; else if (d.action === "noop") counts.noop += 1; else if (d.action === "skip") counts.skipped += 1; else if (d.action === "hold") { counts.held += 1; if (d.would === "insert") counts.would_insert += 1; }
-    counts.conflicts += d.conflicts?.length ?? 0; counts.writes += writeCost(d);
+    counts.conflicts += d.conflicts?.length ?? 0; counts.writes += writeCost(d); if (d.owner_fill) counts.owner_fills += 1;
   }
   return { decisions, counts, claims: Object.fromEntries(claimed) };
 }
@@ -414,10 +420,11 @@ export function planBatch(changes, leads, cfg, claims = null) {
 // Folded first name: lower case, letters only, doubled letters collapsed, so "Mohammed" (sheet) and "Mohamed" (account) agree.
 const ownerKey = (v) => (norm(v).toLowerCase().split(/[\s@._-]+/)[0] ?? "").replace(/[^\p{L}]/gu, "").replace(/(.)\1+/gu, "$1");
 /**
- * OS account of the salesperson the sheet names, for a lead the sync is about to CREATE. Pure.
+ * OS account of the salesperson the sheet names: for a lead the sync is about to CREATE, and (S50, planOwnerFill) for an existing
+ * lead whose OS owner is empty. Pure.
  * Only an active account with role sales whose first name (or the first part of its e-mail name) is the sheet name, and only
  * when exactly one account qualifies: anything else answers null and the lead stays unassigned with the sheet name recorded
- * (drive_sync.sheet_owner). Never used for a lead that already exists: the OS owner of an existing lead is never changed here.
+ * (drive_sync.sheet_owner). An owner already set in OS is never changed by the sync.
  * profiles: [{ id, full_name, email, role, is_active, system? }]
  */
 export function resolveSheetOwner(name, profiles) {
@@ -426,4 +433,25 @@ export function resolveSheetOwner(name, profiles) {
   const hits = (profiles ?? []).filter((p) => p && p.is_active === true && p.role === "sales" && p.system !== true
     && (ownerKey(p.full_name) === want || ownerKey(String(p.email ?? "").split("@")[0]) === want));
   return hits.length === 1 ? hits[0].id : null;
+}
+
+// ---------- S50: the sheet owner of an EXISTING lead that nobody owns in OS ----------
+/**
+ * Fill-only rule (owner decision 2026-11-28: OS shows who owns each lead). Pure. Answers { assigned_to, restamp } or null.
+ * Only for a lead this row is matched to and allowed to write (update / rehash / unchanged row; never a held, skipped or
+ * ids-only row), that is open (not archived, not won / lost) and whose OS owner is EMPTY, and only when the sheet names an
+ * owner that is exactly one active sales account (resolveSheetOwner). An owner already set in OS is never changed here, and
+ * the route repeats that condition in the write itself. No notification, task, dispatch or Meta event belongs to this fill.
+ * restamp: the row is unchanged and OS had no edit since the last sync, so the route moves synced_at together with the owner
+ * and the fill is not later mistaken for an OS-side edit of the lead.
+ */
+export function planOwnerFill(change, d, lead, owners) {
+  if (!lead || !d?.lead_id || !["update", "rehash", "noop"].includes(d.action) || change.ids_only) return null;
+  if (!("assigned_to" in lead) || lead.assigned_to !== null) return null; // unknown (column not read) is never treated as empty
+  if (lead.archived || isFrozenFinal(lead) || !nonEmpty(change.sheet_owner)) return null;
+  const owner = resolveSheetOwner(change.sheet_owner, owners);
+  if (!owner) return null;
+  const osAt = lead.updated_at ? Date.parse(lead.updated_at) : null;
+  const syncedAt = lead.drive_sync?.synced_at ? Date.parse(lead.drive_sync.synced_at) : null;
+  return { assigned_to: owner, restamp: d.action === "noop" && osAt != null && syncedAt != null && osAt - syncedAt <= TOLERANCE_MS };
 }

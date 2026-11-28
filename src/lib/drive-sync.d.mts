@@ -28,4 +28,5 @@ export const DEFAULT_INSERT_SHEETS: readonly string[];
 export function exhibitionEventOf(rawChannel: unknown): string;
 export function resolveSheetOwner(name: unknown, profiles: DriveSyncRecord[] | null | undefined): string | null;
 export function validateClaims(c: unknown): string | null;
-export function planBatch(changes: DriveSyncRecord[], leads: DriveSyncRecord[], cfg: DriveSyncConfig, claims?: Record<string, string> | null): { decisions: { change: DriveSyncRecord; d: DriveSyncRecord }[]; counts: Record<string, number>; claims: Record<string, string> };
+export function planBatch(changes: DriveSyncRecord[], leads: DriveSyncRecord[], cfg: DriveSyncConfig, claims?: Record<string, string> | null, owners?: DriveSyncRecord[] | null): { decisions: { change: DriveSyncRecord; d: DriveSyncRecord }[]; counts: Record<string, number>; claims: Record<string, string> };
+export function planOwnerFill(change: DriveSyncRecord, d: DriveSyncRecord, lead: DriveSyncRecord | null | undefined, owners: DriveSyncRecord[] | null | undefined): { assigned_to: string; restamp: boolean } | null;

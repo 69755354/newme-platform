@@ -157,6 +157,7 @@ export default function NewLeadPage() {
                 <option value="ins">{t("sourceLabels.ins")}</option>
                 <option value="fb">{t("sourceLabels.fb")}</option>
                 <option value="show_room">{t("sourceLabels.show_room")}</option>
+                <option value="exhibition">{t("sourceLabels.exhibition")}</option>
                 <option value="website">{t("sourceLabels.website")}</option>
                 <option value="referral">{t("sourceLabels.referral")}</option>
                 <option value="other">{t("sourceLabels.other")}</option>

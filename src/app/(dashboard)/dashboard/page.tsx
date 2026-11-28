@@ -320,6 +320,7 @@ export default function DashboardPage() {
       ins: t("sourceLabels.ins"),
       fb: t("sourceLabels.fb"),
       show_room: t("sourceLabels.show_room"),
+      exhibition: t("sourceLabels.exhibition"),
       whatsapp: t("sourceLabels.whatsapp"),
       website: t("sourceLabels.website"),
       offline: t("sourceLabels.offline"),

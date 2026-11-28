@@ -21,7 +21,7 @@ import type { Lead, LeadFieldUpdater, RenderInlineEdit, RenderDateEdit } from ".
 
 // Source dropdown options — keys match translations.sourceLabels and the values
 // persisted on leads.source.
-const SOURCE_OPTIONS = ["ins", "fb", "show_room", "whatsapp", "website", "offline", "referral", "other", "unknown"];
+const SOURCE_OPTIONS = ["ins", "fb", "show_room", "exhibition", "whatsapp", "website", "offline", "referral", "other", "unknown"];
 
 interface Props {
   lead: Lead;

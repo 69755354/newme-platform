@@ -18,16 +18,19 @@ import { fetchAllRows } from "@/lib/fetch-all-rows.mjs";
 import { enqueueMetaCrmEventForLead, enqueueMetaCrmStageEvent } from "@/lib/meta-crm-events";
 import { enqueueWebsiteQuoteForProgress, enqueueWhatsAppProgressWithDelivery } from "@/lib/website-capi-valued";
 import { INTAKE_MAX_AGE_MS, notifyNewLeadSafe } from "@/lib/lead-intake-notify.mjs";
-import { SYNC_SOURCE, bearerToken, claimTag, maskId, mergeDriveSync, planBatch, resolveConfig, tokenMatches, validateChange, validateClaims, writeCost } from "@/lib/drive-sync.mjs";
+import { SYNC_SOURCE, bearerToken, claimTag, maskId, mergeDriveSync, planBatch, resolveConfig, resolveSheetOwner, tokenMatches, validateChange, validateClaims, writeCost } from "@/lib/drive-sync.mjs";
+import { isSystemAccount } from "@/lib/system-accounts.mjs";
 
 export const dynamic = "force-dynamic";
 const MAX_BODY_BYTES = 2_000_000;
 const CALLS_PER_MINUTE = 30;
-const LEAD_COLUMNS = "id, import_fingerprint, meta_leadgen_id, campaign_id, adset_id, ad_id, phone, email, archived, stage, final_status, quality, quotation_value, next_action, next_followup_date, poor_reason, updated_at, drive_sync:raw_import_data->drive_sync";
+const LEAD_COLUMNS = "id, source, import_fingerprint, meta_leadgen_id, campaign_id, adset_id, ad_id, phone, email, archived, stage, final_status, quality, quotation_value, next_action, next_followup_date, poor_reason, updated_at, drive_sync:raw_import_data->drive_sync";
 const SIDE_EFFECT_TABLES = ["notifications", "tasks", "meta_crm_stage_events", "whatsapp_capi_events"] as const;
 // A fresh sheet quote is the one allowed side effect: at most one form-lead event and two WhatsApp queue rows per quote.
 const QUOTE_EVENT_ROWS: Record<string, number> = { meta_crm_stage_events: 1, whatsapp_capi_events: 2 };
-// S35: a sheet row that becomes a NEW lead pings the dispatchers (assigned_to is never set by the sync). History rows
+// S35: a sheet row that becomes a NEW lead pings its owner, or the dispatchers when it has none. S49: a new lead is given to the
+// salesperson the sheet names when exactly one active sales account carries that name (resolveSheetOwner); an existing lead's
+// owner is never changed by the sync, and nothing is dispatched, reassigned or sent to Meta for a created lead. History rows
 // (created_at older than 24h) are skipped by the helper; at most this many pings per run so a first sync cannot flood the bell.
 const MAX_NEW_LEAD_PINGS_PER_RUN = 10;
 const INSERT_COLUMNS = ["customer_name", "phone", "email", "source", "source_channel", "source_platform", "meta_leadgen_id", "campaign_id", "adset_id", "ad_id", "campaign_name", "ad_name", "location", "notes", "created_at"];
@@ -104,6 +107,16 @@ export async function POST(request: NextRequest) {
 
     const before = await sideEffectCounts();
     const applied = { inserted: 0, updated: 0, rehashed: 0, notes: 0, failed: 0 };
+    // Accounts a new lead may be given to (read once, only when the batch creates leads). A failed read leaves leads unassigned.
+    let ownerProfiles: Json[] | null = null;
+    const ownerFor = async (name: unknown): Promise<string | null> => {
+      if (typeof name !== "string" || !name.trim()) return null;
+      if (!ownerProfiles) {
+        const { data, error } = await supabaseAdmin.from("profiles").select("id, full_name, email, role, is_active").eq("is_active", true).eq("role", "sales");
+        ownerProfiles = error ? [] : ((data ?? []) as Json[]).map((p) => ({ ...p, system: isSystemAccount(p) }));
+      }
+      return resolveSheetOwner(name, ownerProfiles) as string | null;
+    };
     let quotesFired = 0;
     let stagesAdvanced = 0;
     let lateQuotes = 0;
@@ -119,18 +132,21 @@ export async function POST(request: NextRequest) {
           for (const col of INSERT_COLUMNS) if (f[col] !== undefined && f[col] !== null && f[col] !== "") row[col] = f[col];
           Object.assign(row, d.set);
           if (!row.source) row.source = "unknown_import";
+          const ownerId = await ownerFor(change.sheet_owner);
+          if (ownerId) row.assigned_to = ownerId;
+          const event = typeof change.intake_event === "string" ? change.intake_event.trim().slice(0, 40) : "";
           // The row hash is committed only after every part is written, so a failed part is retried by the next run.
           row.raw_import_data = { drive_sync: { ...d.raw_patch.drive_sync, row_hash: null, synced_at: null, inserted_by: SYNC_SOURCE } };
           const { data, error } = await supabaseAdmin.from("leads").insert(row).select("id").single();
           if (error || !data) throw new Error("insert_failed");
           for (const n of d.notes ?? []) { if (await upsertNote(data.id, n, runId)) applied.notes += 1; else throw new Error("note_failed"); }
-          if (!(await insertNote(data.id, { import_key: `${change.key}/drive-sync/${String(d.row_hash).slice(0, 16)}`, type: "note", content: "Drive sync: lead created from sheet row" }, runId))) throw new Error("sync_note_failed");
+          if (!(await insertNote(data.id, { import_key: `${change.key}/drive-sync/${String(d.row_hash).slice(0, 16)}`, type: "note", content: `Drive sync: lead created from sheet row${event ? ` (Exhibition: ${event})` : ""}` }, runId))) throw new Error("sync_note_failed");
           // synced_at is stamped at the commit itself, so the updated_at bump of this write stays inside the tolerance.
           const { error: hashErr } = await supabaseAdmin.from("leads").update({ raw_import_data: { drive_sync: { ...d.raw_patch.drive_sync, synced_at: new Date().toISOString(), inserted_by: SYNC_SOURCE } } }).eq("id", data.id);
           if (hashErr) throw new Error("hash_commit_failed");
           plan.claims[String(data.id)] = String(d.claim_tag ?? claimTag(change.key)); // a later batch matching this new lead is held
           applied.inserted += 1;
-          log({ event: "insert", key: k, sheet: change.sheet, row: change.row, lead_id: data.id });
+          log({ event: "insert", key: k, sheet: change.sheet, row: change.row, lead_id: data.id, source: row.source, assigned: Boolean(ownerId) });
           // Age first (history rows never count against the cap), then the cap; skipped ones are logged.
           const createdAtIso = (row.created_at as string | undefined) ?? new Date().toISOString();
           const createdMs = Date.parse(createdAtIso);
@@ -138,7 +154,7 @@ export async function POST(request: NextRequest) {
           if (isFresh && pings >= MAX_NEW_LEAD_PINGS_PER_RUN) { pingsOverCap += 1; log({ event: "notify_over_cap", key: k, skipped_so_far: pingsOverCap }); }
           if (isFresh && pings < MAX_NEW_LEAD_PINGS_PER_RUN) {
             pings += 1;
-            const ping = await notifyNewLeadSafe(supabaseAdmin, { id: data.id, customer_name: row.customer_name as string | null, assigned_to: null, created_at: createdAtIso }, {
+            const ping = await notifyNewLeadSafe(supabaseAdmin, { id: data.id, customer_name: row.customer_name as string | null, assigned_to: ownerId, created_at: createdAtIso }, {
               onError: (code) => log({ event: "notify_error", key: k, error: code }),
             });
             notificationRows += ping.created;

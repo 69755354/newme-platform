@@ -1,4 +1,4 @@
-// Migration fingerprint: sha256=aa0942b6b48b4fb50f873722b122adf599e19d65a3a0a8cf879fb1a3b1c70848
+// Migration fingerprint: sha256=e3e9ef8c933ebfe5e4a0c18536a252e4c1d8f727e3a38d2e8be0b11efcc1cff9
 export type Json =
   | string
   | number

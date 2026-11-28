@@ -778,6 +778,12 @@ jobs:
           PGDATABASE=newme_s46_test psql -v ON_ERROR_STOP=1 -q -f tests/database/s46-milestone-reopen.sql
           PGDATABASE=newme_s46_test psql -v ON_ERROR_STOP=1 -q -f tests/database/s46-quotation-value.sql
 
+      # S49: leads.source accepts 'exhibition' (trade-show contacts); unknown values are still refused. Rolled back.
+      - name: Migration follow-ups (S49)
+        run: |
+          createdb --template history newme_s49_test
+          PGDATABASE=newme_s49_test psql -v ON_ERROR_STOP=1 -q -f tests/database/s49-lead-source-exhibition.sql
+
       # Round-4 C4. The remote-history gate decides "production ran this release's
       # SQL" by comparing a digest the server computes over the recorded
       # statements with one this repository computes over its own migration files.

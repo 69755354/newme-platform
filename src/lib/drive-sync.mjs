@@ -64,7 +64,7 @@ export function parseSheetTime(raw) {
 }
 
 // Lead quality values of the sheets -> OS values. "pending" (not assessed) is never written: it would blank a real value.
-export const QUALITY_MAP = { good: "good", normal: "normal", nurture: "normal", poor: "poor", low: "poor", invalid: "fake", fake: "fake", duplicate: "duplicate", "job seeker": "job_seeker", valid: "valid" };
+export const QUALITY_MAP = { good: "good", qualified: "good", "not fit": "poor", normal: "normal", nurture: "normal", poor: "poor", low: "poor", invalid: "fake", fake: "fake", duplicate: "duplicate", "job seeker": "job_seeker", valid: "valid" };
 // S49: a contact collected at a trade show is an offline lead (owner decision: no new source value). The sheet's channel cell
 // carries the event name ("Big5"); it is kept on the lead as text (exhibitionEventOf -> note, timeline, drive_sync.intake_event).
 export const EXHIBITION_CHANNELS = Object.freeze(["big5", "big 5", "big5 exhibition", "big 5 exhibition", "exhibition", "expo", "trade show", "展会"]);

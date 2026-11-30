@@ -1,6 +1,6 @@
 // Drive sheets -> OS sync (S29): which tabs are read and how a sheet row becomes a normalized change.
 // READ ONLY. The sheet 'Lead Quality Feedback' of the market file is a script-generated report: it is never read (FORBIDDEN_TABS).
-import { cleanMetaId, CHANNEL_SOURCE, OS_SOURCES, QUALITY_MAP, fingerprintOf, maskId, norm, normalizePhone, parseSheetTime, phoneDigits, emailKey, sha } from "../../src/lib/drive-sync.mjs";
+import { cleanMetaId, CHANNEL_SOURCE, OS_SOURCES, exhibitionEventOf, QUALITY_MAP, fingerprintOf, maskId, norm, normalizePhone, parseSheetTime, phoneDigits, emailKey, sha } from "../../src/lib/drive-sync.mjs";
 
 export const FORBIDDEN_TABS = [/lead quality feedback/i];
 const SALES_ID = { faizan: "1GUP1mpCAm74XHi4m6WEJdQxKQZ--3OSoVIbmunJG4_w", allocation: "1t8ZbfF8hmv51KcNfWuwLPPII1IGMc6AWJgfxlCAew7w", assem: "1LTcddlbx_63rQ1zPVLsfdRqxhDPlmwpXvNCrJsNILyc", mohammed: "15b7Og5w6I55lZfOdFISC7pb12zPibfiLNVo1_B5D9ss", market: "118T8lf6RUemAz9YQezJ-sez4DaOtv1P6sxInpucDH8g" };
@@ -89,6 +89,9 @@ export function buildLeadChanges(tabs, modified) {
     const first = parseSheetTime(pick("First contact at"));
     const channel = CHANNEL_SOURCE[lc(r?.["Intake channel"])] || CHANNEL_SOURCE[lc(s?.["Intake channel"])] || (master?.[1] === "META" ? "fb" : master?.[1] === "WA" ? "whatsapp" : "unknown_import");
     const received = parseSheetTime(r?.["Received at"]);
+    // S49: a trade-show row ("Big5" in the channel cell) is an offline lead, never whatsapp / an ad lead, whatever its id prefix.
+    const event = exhibitionEventOf(r?.["Intake channel"]) || exhibitionEventOf(s?.["Intake channel"]);
+    const context = pick("Requirement / Context");
     const owned = { quality: q && q !== "pending" ? q : undefined, quality_reason: pick("Quality reason") || undefined, next_action: (norm(s?.["Next action"]) || norm(r?.["Next action"])) || undefined, next_followup_date: dubaiDate(nextDate.iso) || undefined };
     const c = {
       key, sheet: srcRefs[0].sheet, row: srcRefs[0].row, refs: srcRefs,
@@ -102,11 +105,15 @@ export function buildLeadChanges(tabs, modified) {
       quote_at: parseSheetTime(norm(r?.["Quote date"]) || norm(r?.["Quoted at"]) || norm(s?.["Quote date"]) || norm(s?.["Quoted at"])).iso || undefined, // optional: when the quote was made
       meta_ids: metaIdsOf({ meta_leadgen_id: leadgenCand, campaign_id: strip(r?.["Campaign ID"], "c:"), adset_id: strip(r?.["Adset ID"], "as:"), ad_id: strip(r?.["Ad ID"], "ag:") }),
       insertable,
-      insert_fields: { customer_name: norm(r?.Client) || norm(s?.Client) || undefined, phone: phoneN?.e164 || phoneRaw || undefined, email: email || undefined, source: OS_SOURCES.has(channel) ? channel : "unknown", source_channel: master ? PREFIX_CHANNEL[master[1]] : "legacy_sheet", meta_leadgen_id: leadgenCand || undefined, campaign_id: strip(r?.["Campaign ID"], "c:") || undefined, adset_id: strip(r?.["Adset ID"], "as:") || undefined, ad_id: strip(r?.["Ad ID"], "ag:") || undefined, campaign_name: norm(r?.Campaign) || undefined, ad_name: norm(r?.Ad) || undefined, location: norm(r?.Location) || norm(s?.Area) || undefined, notes: pick("Requirement / Context") || undefined, created_at: received.iso || undefined },
+      insert_fields: { customer_name: norm(r?.Client) || norm(s?.Client) || undefined, phone: phoneN?.e164 || phoneRaw || undefined, email: email || undefined, source: OS_SOURCES.has(channel) ? channel : "unknown", source_channel: event ? "exhibition" : master ? PREFIX_CHANNEL[master[1]] : "legacy_sheet", meta_leadgen_id: leadgenCand || undefined, campaign_id: strip(r?.["Campaign ID"], "c:") || undefined, adset_id: strip(r?.["Adset ID"], "as:") || undefined, ad_id: strip(r?.["Ad ID"], "ag:") || undefined, campaign_name: norm(r?.Campaign) || undefined, ad_name: norm(r?.Ad) || undefined, location: norm(r?.Location) || norm(s?.Area) || undefined, notes: (event ? [`Exhibition: ${event}`, context].filter(Boolean).join(" | ") : context) || undefined, created_at: received.iso || undefined },
       owner_alias: lc(r?.["Assigned to"]) || undefined,
       // Who works the lead in the sheets: register "Assigned to", else the owner of the sales tab the row sits in. Stored only (no OS owner change).
       sheet_owner: sheetOwnerOf(r, s) || undefined,
+      intake_event: event || undefined, // the event name shown on the lead ("Big5")
     };
+    // S49: a trade-show contact carries no advertising identity into OS, whatever the row's id or ad columns say: nothing
+    // that would make the ads pages count it or let a later stage change send Meta feedback for it.
+    if (event) { c.meta_ids = undefined; for (const f of ["meta_leadgen_id", "campaign_id", "adset_id", "ad_id", "campaign_name", "ad_name"]) c.insert_fields[f] = undefined; }
     if (!master) { c.hold_reason = "no_master_lead_id"; }
     return c;
   };

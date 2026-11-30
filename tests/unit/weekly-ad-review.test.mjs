@@ -219,3 +219,26 @@ test("suggestions: leads explicitly marked bad still get pause advice (marks exi
   assert.doesNotMatch(all, /还没有标好坏/);
   assert.match(all, /建议暂停或减量/);
 });
+
+test("spend file: status is optional text; paused ads never get pause or reduce advice", () => {
+  const bad = parseSpendFile([{ ...spendFile[0], status: 5 }]);
+  assert.match(bad.error, /status must be text/);
+  const row = (id, status, extra = {}) => ({ ad_id: id, ad_name: `Ad ${id}`, campaign_name: "C", adset_name: "S", spend: 208, currency: "AED", impressions: 1, clicks: 1, meta_leads: 0, messaging_conversations: 0, ...(status ? { status } : {}), ...extra });
+  const mk = (status) => parseSpendFile([row("p1", status), row("a1", "ACTIVE", { spend: 50 })]).rows;
+  const none = { window, leads: [{ id: "L1", ad_id: "a1", ad_name: "Ad a1", quality: "good", created_at: "2026-11-18T08:00:00Z", source: "fb", archived: false }], quotations: [] };
+  const paused = buildWeeklyAdReview({ ...none, metaRows: mk("paused") });
+  assert.equal(paused.rows.find((x) => x.ad_id === "p1").inactive, true);
+  assert.ok(!paused.suggestions.join("\n").includes("Ad p1"));
+  assert.match(buildWeeklyAdReview({ ...none, metaRows: mk("ACTIVE") }).suggestions.join("\n"), /建议暂停或减量：「Ad p1/);
+  assert.match(buildWeeklyAdReview({ ...none, metaRows: mk("") }).suggestions.join("\n"), /建议暂停或减量：「Ad p1/);
+});
+
+test("spend file: only WhatsApp ad set conversations are compared with OS, gap never negative", () => {
+  const r = (id, adset, conv, leads = 0, campaign = "C") => ({ ad_id: id, ad_name: id, campaign_name: campaign, adset_name: adset, spend: 1, currency: "AED", impressions: 1, clicks: 1, meta_leads: leads, messaging_conversations: conv });
+  const rows = parseSpendFile([r("f1", "NewCreatives_Form", 5, 7), r("w1", "WA_FB-only", 3), r("w2", "x", 2, 0, "WA_Camp")]).rows;
+  const rev = buildWeeklyAdReview({ window, leads: [], quotations: [], metaRows: rows });
+  assert.deepEqual(rev.meta, { leads: 7, conversations: 5, os_leads: 0, gap: 12 });
+  const many = buildWeeklyAdReview({ window, ...leadData, metaRows: parseSpendFile([r("f1", "Form", 50)]).rows });
+  assert.equal(many.meta.conversations, 0);
+  assert.ok(many.meta.gap >= 0);
+});

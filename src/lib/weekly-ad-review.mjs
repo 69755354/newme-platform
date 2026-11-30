@@ -101,10 +101,16 @@ export function parseSpendFile(data) {
       if (typeof v !== "number" || !Number.isFinite(v) || v < 0) return { error: `${at}: ${f} must be a number >= 0` };
       num[f] = v;
     }
-    rows.push({ ad_id: adId, ...text, currency: REVIEW_CURRENCY, ...num });
+    // Optional delivery status of the ad ("ACTIVE", "PAUSED", ...). Missing = unknown = old behaviour.
+    const status = raw.status === undefined || raw.status === null ? "" : typeof raw.status === "string" ? raw.status.trim().toUpperCase() : null;
+    if (status === null || status.length > 40) return { error: `${at}: status must be text` };
+    rows.push({ ad_id: adId, ...text, currency: REVIEW_CURRENCY, ...num, ...(status ? { status } : {}) });
   }
   return { rows };
 }
+
+/** WhatsApp ad set: ad set or campaign name starts with WA (WA_..., WA-..., "WA ..."). Form ads' WhatsApp button clicks are not separate leads. */
+export const isWhatsappAdset = (m) => /^WA[_\s-]/i.test(String(m?.adset_name ?? "").trim()) || /^WA[_\s-]/i.test(String(m?.campaign_name ?? "").trim());
 
 const leadKey = (lead) => {
   const id = clean(lead.ad_id);
@@ -116,7 +122,7 @@ const leadKey = (lead) => {
 /** Per-ad base rows from OS leads and Meta spend rows (spend file). Matches by ad_id first, then by ad name. */
 function breakdownWithMeta(metaRows, leads, names) {
   const base = buildAdBreakdown([], leads, names).map((r) => ({
-    ...r, spend: null, cpl: null, meta: { leads: 0, conversations: 0, clicks: 0, impressions: 0 }, campaign: "", hasMeta: false,
+    ...r, spend: null, cpl: null, meta: { leads: 0, conversations: 0, clicks: 0, impressions: 0 }, campaign: "", hasMeta: false, statuses: [],
   }));
   const metaIds = new Set(metaRows.map((m) => m.ad_id));
   const byId = new Map(base.filter((r) => r.ad_id).map((r) => [r.ad_id, r]));
@@ -144,7 +150,7 @@ function breakdownWithMeta(metaRows, leads, names) {
     }
     if (!target) {
       target = { ad: adLabel(m.ad_id, m.ad_name), ad_id: m.ad_id, leads: 0, spend: null, cpl: null, spend_ambiguous: ambiguous,
-        meta: { leads: 0, conversations: 0, clicks: 0, impressions: 0 }, campaign: "", hasMeta: false };
+        meta: { leads: 0, conversations: 0, clicks: 0, impressions: 0 }, campaign: "", hasMeta: false, statuses: [] };
       extraRows.push(target);
       if (!ambiguous) byId.set(m.ad_id, target);
     }
@@ -154,6 +160,7 @@ function breakdownWithMeta(metaRows, leads, names) {
     target.meta.clicks += m.clicks;
     target.meta.impressions += m.impressions;
     target.hasMeta = true;
+    if (m.status) target.statuses.push(m.status);
     if (!target.campaign && m.campaign_name) target.campaign = m.campaign_name;
     if (target.ad_id && !clean(names.get(target.ad_id)) && m.ad_name && target.ad === target.ad_id) target.ad = adLabel(target.ad_id, m.ad_name);
   }
@@ -207,6 +214,8 @@ export function buildReviewRows({ spendRows = [], metaRows = null, leads = [], q
       meta_conversations: metaRows ? row.meta?.conversations ?? 0 : null,
       clicks: metaRows ? row.meta?.clicks ?? 0 : null,
       impressions: metaRows ? row.meta?.impressions ?? 0 : null,
+      // not delivering: every spend-file row of this ad says a status other than ACTIVE (no status = unknown = treated as active)
+      inactive: Boolean(row.statuses?.length) && row.statuses.every((x) => x !== "ACTIVE"),
       spend_note: row.spend_ambiguous ? "同名广告无法区分，花费未分摊" : row.spend === null ? "无花费数据" : "",
     };
   });
@@ -258,9 +267,9 @@ export function buildSuggestions(rows, { spendAvailable }) {
 
   // pause: money out, nothing good back
   const pauseCandidates = withLeads
-    .filter((r) => !noOutcomes && r.leads >= 3 && r.good_leads === 0 && r.quotes === 0 && (r.cpl === null || avgCpl === null || r.cpl >= avgCpl))
+    .filter((r) => !r.inactive && !noOutcomes && r.leads >= 3 && r.good_leads === 0 && r.quotes === 0 && (r.cpl === null || avgCpl === null || r.cpl >= avgCpl))
     .sort((a, b) => (b.spend ?? 0) - (a.spend ?? 0) || b.leads - a.leads);
-  const wasted = rows.filter((r) => r.leads === 0 && (r.spend ?? 0) > 0 && !r.spend_note.includes("无法区分")).sort((a, b) => b.spend - a.spend);
+  const wasted = rows.filter((r) => !r.inactive && r.leads === 0 && (r.spend ?? 0) > 0 && !r.spend_note.includes("无法区分")).sort((a, b) => b.spend - a.spend);
   if (pauseCandidates[0]) {
     const r = pauseCandidates[0];
     out.push(`建议暂停或减量：${label(r)}，${r.leads}条线索里没有好线索也没有报价${r.spend !== null ? `，花了${money(r.spend)}，每条好线索和每个报价的成本都算不出来` : ""}。请投放负责人确认后再调整。`);
@@ -314,7 +323,8 @@ export function buildWeeklyAdReview({ window, spendRows = [], metaRows = null, l
   let meta = null;
   if (metaRows) {
     const metaLeads = metaRows.reduce((s, r) => s + r.meta_leads, 0);
-    const conversations = metaRows.reduce((s, r) => s + r.messaging_conversations, 0);
+    // WhatsApp conversations count only from WhatsApp ad sets; form ads' conversations are the same people as their form leads.
+    const conversations = metaRows.filter(isWhatsappAdset).reduce((s, r) => s + r.messaging_conversations, 0);
     meta = { leads: metaLeads, conversations, os_leads: totals.leads, gap: Math.max(0, metaLeads + conversations - totals.leads) };
   }
   const suggestions = buildSuggestions(rows, { spendAvailable });

@@ -21,6 +21,27 @@ export function internalNumberKeys(env = process.env) {
   return keys;
 }
 
+// Company staff are people with a phone number on their OS profile. Their chats are never leads, with no list to maintain in
+// the repository: adding a number to a profile is enough. Cached for 5 minutes per database client; a failed read keeps the
+// last good set (or none), so intake is never blocked by this check.
+const STAFF_TTL_MS = 5 * 60_000;
+const staffCache = new WeakMap();
+export async function staffPhoneKeys(db, now = Date.now()) {
+  if (!db || typeof db.from !== "function") return new Set();
+  const hit = staffCache.get(db);
+  if (hit && now - hit.at < STAFF_TTL_MS) return hit.keys;
+  try {
+    const { data, error } = await db.from("profiles").select("phone").not("phone", "is", null);
+    if (error) throw new Error("profiles_read_failed");
+    const keys = new Set();
+    for (const row of Array.isArray(data) ? data : []) { const key = normalizeWhatsAppPhoneKey(row?.phone); if (key) keys.add(key); }
+    staffCache.set(db, { at: now, keys });
+    return keys;
+  } catch {
+    return hit?.keys ?? new Set();
+  }
+}
+
 export function adLeadsEnabled(env = process.env) {
   return env.WHATSAPP_AD_LEADS_ENABLED !== "false";
 }
@@ -40,7 +61,9 @@ async function pingNewLead(db, result) {
   }
 }
 
-export async function recordWhatsAppAdEvents(db, events, { createOrganic = true, internalKeys = internalNumberKeys() } = {}) {
+export async function recordWhatsAppAdEvents(db, events, { createOrganic = true, internalKeys } = {}) {
+  // Default: the server's NEWME_WA_INTERNAL_NUMBERS list plus every staff phone on an OS profile. An explicit set (tests) is used as given.
+  if (!internalKeys) { internalKeys = new Set(internalNumberKeys()); for (const k of await staffPhoneKeys(db)) internalKeys.add(k); }
   const summary = { recorded: 0, duplicate: 0, leads_created: 0, attributed: 0, queued: 0, failed: 0 };
   for (const original of events) {
     try {

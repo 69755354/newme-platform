@@ -56,7 +56,7 @@ function makeDb(seed, { fail } = {}) {
       if (dupe) return { data: null, error: { code: "23505" } };
       counter += 1;
       const row = { id: `10000000-0000-4000-8000-${String(counter).padStart(12, "0")}`, opp_no: counter, visit_no: counter, archived: false, stage: "new",
-        plan_approval: "pending", review_status: "pending", submitted_at: null, report_due_at: "2026-12-01T05:30:00.000Z", ...q.payload };
+        plan_approval: "pending", review_status: "pending", submitted_at: null, report_due_at: "2036-12-01T05:30:00.000Z", ...q.payload };
       rows.push(row);
       return { data: row, error: null };
     }

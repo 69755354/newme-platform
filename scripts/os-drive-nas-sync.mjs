@@ -18,13 +18,13 @@ import {
   maxIso, normalizeState, parseCsv, planCtwaColumnX, planMetaIdsUpsert, reconcileMetaIds, shouldAlert, sinceFromCursor,
 } from "../src/lib/os-drive-sync.mjs";
 import {
-  REGISTER, WRITE_COLUMNS, ID_COLUMNS, checkRegisterHeader, planIdBackfill, noteBackfilled, expectedCells, fingerprintForMaster, formatOpsFor, indexRegister, planRegisterAppend, selectRegisterCandidates, buildRegisterRow,
+  REGISTER, WRITE_COLUMNS, ID_COLUMNS, checkRegisterHeader, planIdBackfill, noteBackfilled, planTimingBackfill, noteTimingBackfilled, TIMING_COLUMN, expectedCells, fingerprintForMaster, formatOpsFor, indexRegister, planRegisterAppend, selectRegisterCandidates, buildRegisterRow,
 } from "../src/lib/os-register-append.mjs";
 
 const LEAD_COLUMNS = "id, meta_leadgen_id, ctwa_clid, campaign_id, campaign_name, adset_id, ad_id, ad_name, created_at, stage, final_status, archived, updated_at, phone";
 const PAGE = 1000;
 const WIDTH = columnLetter(15 - 1);
-const REGISTER_LEAD_COLUMNS = "id, customer_name, phone, email, source, meta_leadgen_id, ctwa_clid, campaign_id, adset_id, ad_id, campaign_name, ad_name, created_at, archived, import_fingerprint, drive_sync:raw_import_data->drive_sync, register_append:raw_import_data->register_append";
+const REGISTER_LEAD_COLUMNS = "id, customer_name, phone, email, source, meta_leadgen_id, ctwa_clid, campaign_id, adset_id, ad_id, campaign_name, ad_name, created_at, archived, import_fingerprint, drive_sync:raw_import_data->drive_sync, register_append:raw_import_data->register_append, start_timing:raw_import_data->meta_lead_form->answers->>start_timing";
 
 // ---------- OS reader (Supabase, service role, read-only) ----------
 export function createOsReader(db) {
@@ -53,6 +53,10 @@ export function createOsReader(db) {
     /** Read-only, for the one-off id backfill: every WhatsApp / click-id lead. */
     async leadsForBackfill() {
       return readAll(() => db.from("leads").select("id, source, meta_leadgen_id, ctwa_clid, campaign_id, adset_id, ad_id").or("ctwa_clid.not.is.null,source.eq.whatsapp").order("id", { ascending: true }), "lead_query_failed");
+    },
+    /** Read-only, for the one-off timing backfill: every lead that answered "When do you want to start?" on a Meta instant form. */
+    async leadsForTimingBackfill() {
+      return readAll(() => db.from("leads").select("id, source, meta_leadgen_id, ctwa_clid, start_timing:raw_import_data->meta_lead_form->answers->>start_timing").not("raw_import_data->meta_lead_form->answers->>start_timing", "is", null).order("id", { ascending: true }), "lead_query_failed");
     },
     /** The only OS write of this program: remember which lead is on the register (raw_import_data.register_append; no migration). */
     async markRegisterAppended(id, info, fingerprint) {
@@ -482,6 +486,37 @@ export async function runRegisterIdBackfill({ osReader, sheets, io, cfg = DEFAUL
   return { summary, exitCode: 0 };
 }
 
+// ---------- one-off: fill EMPTY "Requirement / Context" cells with the form's start timing (dry-run unless args.execute) ----------
+export async function runRegisterTimingBackfill({ osReader, sheets, io, cfg = DEFAULTS, args = {}, now = () => Date.now(), leadsOverride = null }) {
+  const id = cfg.registerSheetId; const tab = cfg.registerTab; const a1 = `${a1Tab(tab)}!A${cfg.registerHeaderRow}:${REGISTER.lastColumn}`;
+  const grid = await sheets.getValues(id, a1);
+  const head = checkRegisterHeader(grid);
+  const leads = leadsOverride ?? await osReader.leadsForTimingBackfill();
+  const plan = planTimingBackfill(grid, head, leads, cfg.registerHeaderRow);
+  const summary = { mode: args.execute ? "execute" : "dry_run", rows: plan.rows.length, cells: plan.cells.length, skipped: plan.skipped, written: 0 };
+  if (!args.execute || !plan.cells.length) return { summary, exitCode: 0 };
+  assertWithinCap(plan.cells.length, args.maxWrites ?? cfg.maxWrites);
+  const policy = buildWritePolicy({ ...cfg, metaTab: "-", registerSheetId: id, registerTab: tab, registerHeaderRow: cfg.registerHeaderRow });
+  const guarded = guardSheets(sheets, policy);
+  const rule = policy[id];
+  rule.writeCols.add(columnLetter(head.index[TIMING_COLUMN]));
+  plan.rows.forEach((r) => { rule.writeRows.add(r); rule.formatRows.add(r); });
+  // re-read right before writing: a cell somebody filled in meanwhile is never overwritten
+  const fresh = await guarded.getValues(id, a1);
+  const todo = plan.cells.filter((c) => String(fresh[c.row - cfg.registerHeaderRow]?.[c.col] ?? "").trim() === "");
+  if (!todo.length) return { summary, exitCode: 0 };
+  const data = todo.map((c) => ({ range: `${a1Tab(tab)}!${columnLetter(c.col)}${c.row}`, values: [[c.value]] }));
+  await guarded.batchUpdateValues(id, data);
+  const ts = new Date(now()).toISOString();
+  io.appendChanges(dubaiDay(now()), todo.map((c) => ({ ts, sheet: "lead_register", action: "backfill_timing", row: c.row, lead_ref: c.ref, column: c.name })));
+  const back = await guarded.getValues(id, a1);
+  const bad = todo.filter((c) => String(back[c.row - cfg.registerHeaderRow]?.[c.col] ?? "") !== c.value);
+  if (bad.length) throw new SyncError("readback_mismatch", `register read-back mismatch on ${bad.length} cell(s)`);
+  await applyOps(guarded, id, tab, todo.map((c) => ({ kind: "cell", row: c.row, col: c.col, bg: BLUE, note: noteTimingBackfilled(now(), c.ref) })), () => {});
+  summary.written = todo.length;
+  return { summary, exitCode: 0 };
+}
+
 // ---------- nightly reconcile ----------
 export async function runReconcile({ osReader, sheets, io, cfg = DEFAULTS, now = () => Date.now(), leadsOverride = null }) {
   const day = dubaiDay(now());
@@ -526,7 +561,7 @@ export async function runReconcile({ osReader, sheets, io, cfg = DEFAULTS, now =
 
 // ---------- CLI ----------
 export function parseArgs(argv) {
-  const out = { dryRun: false, reconcile: false, full: false, maxWrites: DEFAULTS.maxWrites, leadsFile: null, registerSince: null, backfillRegisterIds: false, execute: false };
+  const out = { dryRun: false, reconcile: false, full: false, maxWrites: DEFAULTS.maxWrites, leadsFile: null, registerSince: null, backfillRegisterIds: false, backfillRegisterTiming: false, execute: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--dry-run") out.dryRun = true;
@@ -535,19 +570,21 @@ export function parseArgs(argv) {
     else if (a === "--max-writes") out.maxWrites = Number(argv[++i]);
     else if (a === "--leads-file") out.leadsFile = argv[++i];
     else if (a === "--backfill-register-ids") out.backfillRegisterIds = true; // one-off: fill empty AK..AN on WA-NM- register rows (dry-run unless --execute)
+    else if (a === "--backfill-register-timing") out.backfillRegisterTiming = true; // one-off: write "Start: ..." into EMPTY Requirement / Context cells (dry-run unless --execute)
     else if (a === "--execute") out.execute = true;
     else if (a === "--register-since") out.registerSince = argv[++i]; // dry-run preview only: leads created after this ISO time
     else throw new SyncError("usage", `unknown argument ${a}`);
   }
   if (!Number.isInteger(out.maxWrites) || out.maxWrites < 0) throw new SyncError("usage", "--max-writes needs a non-negative integer");
-  if (out.execute && !out.backfillRegisterIds) throw new SyncError("usage", "--execute only goes with --backfill-register-ids");
+  if (out.execute && !out.backfillRegisterIds && !out.backfillRegisterTiming) throw new SyncError("usage", "--execute only goes with --backfill-register-ids or --backfill-register-timing");
+  if (out.backfillRegisterIds && out.backfillRegisterTiming) throw new SyncError("usage", "run one backfill at a time");
   if (out.registerSince !== null && out.registerSince !== "now" && !Number.isFinite(Date.parse(out.registerSince))) throw new SyncError("usage", "--register-since needs an ISO time");
   return out;
 }
 
 async function main() {
   let args;
-  try { args = parseArgs(process.argv.slice(2)); } catch (e) { console.error(`${e.message}\nUsage: os-drive-nas-sync.mjs [--dry-run] [--reconcile] [--full] [--max-writes N] [--leads-file F] [--register-since ISO|now] [--backfill-register-ids [--execute]]`); process.exit(2); }
+  try { args = parseArgs(process.argv.slice(2)); } catch (e) { console.error(`${e.message}\nUsage: os-drive-nas-sync.mjs [--dry-run] [--reconcile] [--full] [--max-writes N] [--leads-file F] [--register-since ISO|now] [--backfill-register-ids [--execute]] [--backfill-register-timing [--execute]]`); process.exit(2); }
   const env = process.env;
   if (!args.dryRun && env.OS_DRIVE_SYNC_ENABLED !== "true") { console.log("OS_DRIVE_SYNC_ENABLED is not true: nothing to do"); return; }
   const dataDir = env.OS_DRIVE_SYNC_DATA_DIR || "/var/lib/newme-os-drive-sync";
@@ -572,6 +609,8 @@ async function main() {
     const nas = createNas({ remoteDir: env.OS_DRIVE_NAS_CHANGES_DIR || "/newme-os-backup/exports/changes" });
     const result = args.backfillRegisterIds
       ? await runRegisterIdBackfill({ osReader, sheets, io, cfg, args, leadsOverride })
+      : args.backfillRegisterTiming
+      ? await runRegisterTimingBackfill({ osReader, sheets, io, cfg, args, leadsOverride })
       : args.reconcile
       ? await runReconcile({ osReader, sheets, io, cfg, leadsOverride })
       : await runSync({ osReader, sheets, nas, io, cfg, args, log, leadsOverride });

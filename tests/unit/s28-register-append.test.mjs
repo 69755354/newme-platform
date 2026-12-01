@@ -6,10 +6,10 @@ import { join } from "node:path";
 import test from "node:test";
 import { META_IDS_HEADER } from "../../src/lib/meta-ids-export.mjs";
 import { SyncError, BLUE, DEFAULTS, buildWritePolicy, columnIndex, columnLetter, guardSheets } from "../../src/lib/os-drive-sync.mjs";
-import { REGISTER_HEADER, WRITE_COLUMNS, masterLeadId, selectRegisterCandidates, checkRegisterHeader } from "../../src/lib/os-register-append.mjs";
+import { REGISTER_HEADER, WRITE_COLUMNS, startTimingText, masterLeadId, selectRegisterCandidates, checkRegisterHeader } from "../../src/lib/os-register-append.mjs";
 import { buildIndexes, decideChange } from "../../src/lib/drive-sync.mjs";
 import { SOURCES, buildChanges, toTab } from "../../scripts/lib/drive-sync-sources.mjs";
-import { createIo, parseArgs, runRegisterIdBackfill, runSync } from "../../scripts/os-drive-nas-sync.mjs";
+import { createIo, parseArgs, runRegisterIdBackfill, runRegisterTimingBackfill, runSync } from "../../scripts/os-drive-nas-sync.mjs";
 
 const META = DEFAULTS.metaSheetId; const SALES = DEFAULTS.salesSheetId; const REG = DEFAULTS.registerSheetId;
 const A1 = /^([A-Z]+)(\d*)(?::([A-Z]+)(\d*))?$/;
@@ -364,4 +364,74 @@ test("parseArgs: --execute only with --backfill-register-ids", () => {
   assert.equal(parseArgs(["--backfill-register-ids"]).execute, false);
   assert.equal(parseArgs(["--backfill-register-ids", "--execute"]).execute, true);
   assert.throws(() => parseArgs(["--execute"]), (e) => e.code === "usage");
+});
+
+// ---------- lead hygiene 12-01: the form's "When do you want to start?" answer reaches the register ----------
+test("startTimingText: the four form options, unknown option shown cleaned, nothing when unanswered", () => {
+  assert.equal(startTimingText({ start_timing: "within_1_month" }), "Start: within 1 month");
+  assert.equal(startTimingText({ start_timing: "1_3_months" }), "Start: 1-3 months");
+  assert.equal(startTimingText({ start_timing: "3_6_months" }), "Start: 3-6 months");
+  assert.equal(startTimingText({ start_timing: "just_researching" }), "Start: just researching");
+  assert.equal(startTimingText({ start_timing: "Next_Year!!" }), "Start: next year");
+  assert.equal(startTimingText({ start_timing: null }), ""); assert.equal(startTimingText({}), ""); assert.equal(startTimingText(null), "");
+});
+
+test("new form row: Requirement / Context carries the start timing; leads without an answer leave it empty; Segment is never written", async () => {
+  const sheets = world(); const io = mk(); io.writeState({ ...io.readState(), register_watermark: "2026-11-20T09:00:00.000Z" });
+  const withT = lead(1, { source: "ins", meta_leadgen_id: "123456789012345", start_timing: "just_researching" });
+  const without = lead(2, { source: "ins", meta_leadgen_id: "223456789012345" });
+  await run(sheets, osReader([withT, without]), io);
+  const rows = appended(sheets);
+  assert.equal(rows[0][col("Requirement / Context")], "Start: just researching");
+  assert.equal(rows[1][col("Requirement / Context")] ?? "", "");
+  for (const r of rows) assert.equal(r[col("Segment")] ?? "", "");
+  assert.equal(sheets.fmt[`${REG}:6,${col("Requirement / Context")}`].bg, BLUE); // marked as OS-written like the other cells
+});
+
+const tmLeads = () => [lead(1, { source: "ins", meta_leadgen_id: "123456789012345", start_timing: "within_1_month" }),
+  lead(2, { source: "fb", meta_leadgen_id: "223456789012345", start_timing: "just_researching" }),
+  lead(3, { source: "ins", meta_leadgen_id: "323456789012345", start_timing: "3_6_months" }),
+  lead(4, { source: "ins", meta_leadgen_id: "423456789012345", start_timing: null })];
+const tmRows = (ls) => [
+  regRow({ "Master Lead ID": masterLeadId(ls[0]), Client: "A" }),                                            // sheet row 6: empty cell -> filled
+  regRow({ "Master Lead ID": masterLeadId(ls[1]), "Requirement / Context": "Customer wants cinema" }),       // row 7: a person's text -> kept
+  regRow({ "Master Lead ID": masterLeadId(ls[2]), Segment: "B2C" }),                                         // row 8: filled, Segment untouched
+  regRow({ "Master Lead ID": masterLeadId(ls[3]) }),                                                         // row 9: no answer -> untouched
+  regRow({ "Master Lead ID": "META-999999999999999" })];                                                     // row 10: unknown to OS -> untouched
+const tmRun = (sheets, ls, args, io = mk()) => runRegisterTimingBackfill({ osReader: null, sheets, io, cfg: DEFAULTS, args: { maxWrites: 200, ...args }, now: () => NOW, leadsOverride: ls });
+
+test("timing backfill dry-run (default) writes nothing and reports counts only", async () => {
+  const ls = tmLeads(); const sheets = world(tmRows(ls)); const before = JSON.stringify(sheets.grids[REG]);
+  const r = await tmRun(sheets, ls, {});
+  assert.equal(r.summary.mode, "dry_run"); assert.equal(r.summary.cells, 2); assert.equal(r.summary.skipped.cell_not_empty, 1); assert.equal(r.summary.written, 0);
+  assert.equal(regWrites(sheets).length, 0); assert.equal(JSON.stringify(sheets.grids[REG]), before);
+});
+
+test("timing backfill --execute: only empty Requirement / Context cells of matching rows change; people's text kept; idempotent", async () => {
+  const ls = tmLeads(); const sheets = world(tmRows(ls)); const io = mk(); const before = sheets.grids[REG].map((r) => [...r]);
+  const r = await tmRun(sheets, ls, { execute: true }, io);
+  assert.equal(r.summary.written, 2);
+  const g = sheets.grids[REG]; const c = col("Requirement / Context");
+  assert.equal(g[5][c], "Start: within 1 month"); assert.equal(g[7][c], "Start: 3-6 months");
+  assert.equal(g[6][c], "Customer wants cinema"); assert.ok(!g[8][c]); assert.ok(!g[9][c]);
+  g.forEach((row, i) => row.forEach((v, j) => { if (v !== (before[i]?.[j] ?? "")) assert.ok(j === c && [5, 7].includes(i), `unexpected change at row ${i + 1} col ${j}`); }));
+  assert.equal(sheets.fmt[`${REG}:6,${c}`].bg, BLUE); assert.match(sheets.fmt[`${REG}:6,${c}`].note, /^OS 补写开工时间/);
+  assert.equal(sheets.fmt[`${REG}:7,${c}`], undefined);
+  assert.ok(regWrites(sheets).every((w) => w.id === REG)); assert.equal(sheets.writes.some((w) => w.id !== REG), false);
+  const n = sheets.writes.length; const again = await tmRun(sheets, ls, { execute: true }, io);
+  assert.equal(again.summary.cells, 0); assert.equal(sheets.writes.length, n);
+});
+
+test("timing backfill: header mismatch writes nothing; a Master Lead ID twice on the sheet is skipped", async () => {
+  const ls = tmLeads(); const bad = [...HEAD]; bad[col("Primary phone")] = "Phone";
+  await assert.rejects(tmRun(world(tmRows(ls), bad), ls, { execute: true }), (e) => e.code === "register_header_mismatch");
+  const dup = world([...tmRows(ls), regRow({ "Master Lead ID": masterLeadId(ls[0]) })]);
+  const r = await tmRun(dup, ls, { execute: true });
+  assert.equal(r.summary.skipped.duplicate_master_id, 2); assert.ok(!dup.grids[REG][5][col("Requirement / Context")]);
+});
+
+test("parseArgs: --backfill-register-timing, dry-run unless --execute; the two backfills do not mix", () => {
+  assert.equal(parseArgs(["--backfill-register-timing"]).execute, false);
+  assert.equal(parseArgs(["--backfill-register-timing", "--execute"]).execute, true);
+  assert.throws(() => parseArgs(["--backfill-register-timing", "--backfill-register-ids"]), (e) => e.code === "usage");
 });

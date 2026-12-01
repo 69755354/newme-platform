@@ -248,6 +248,7 @@ const REVIEWED_UNFILTERED = {
     "src/proxy.ts",
   ],
   validation_or_write: [
+    "src/lib/whatsapp-ctwa-ingest.mjs", // staff phone numbers only (a WhatsApp chat from a company number is never a lead); not a people list
     "src/app/actions/team.ts",
     "src/app/api/admin/impersonate/route.ts",
     "src/app/api/auth/change-password/route.ts",

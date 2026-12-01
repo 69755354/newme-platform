@@ -70,3 +70,10 @@ OS 只是小测试环境，云盘表格和 NAS 才是销售真实在用的。所
 - 标记：写入的每个格子浅蓝底 + 批注「OS 写入 迪拜时间 …｜来源：OS｜线索 NM-xxxx****」；没写的格子不上色。
 - 安全：不使用 values.append：读整页，取“任一格非空”的最后一行，写到其后的明确空行（values.update 逐格），写前重读目标行，有非空格就拒绝；白名单只允许这些行的 8 个写入列，上色/批注同样只限这些格；单次最多追加 30 行（超过一行都不写并报 `register_cap_exceeded`），也计入 `--max-writes`；追加后重读整表核对位置、重复和每个格子的值；追加前先把待办写入 state，崩溃后下一轮据此认领、补色、补标记。
 - 需要 Sam 授权：服务账号要对分配总表有「编辑者」权限（现在 S29 只读）。
+
+## Start timing in "Requirement / Context" (lead hygiene, 2026-12-01)
+
+Leads from the Meta instant form that asks "When do you want to start?" carry the answer in OS (`raw_import_data.meta_lead_form.answers.start_timing`).
+- New register rows get `Start: within 1 month | 1-3 months | 3-6 months | just researching` in `Requirement / Context` (only when the lead answered; blue + OS note like every other cell this program writes).
+- One-off for rows already on the register: `os-drive-nas-sync.mjs --backfill-register-timing` (dry run) / `--backfill-register-timing --execute`. It writes only EMPTY `Requirement / Context` cells of rows whose Master Lead ID is on the sheet exactly once; a cell with any text is never touched. No column is added, moved or renamed; `Segment` is not used.
+- The Drive -> OS sync reads that column only as the note of a lead it creates from a sheet row; existing leads are not changed by it, and it is not part of the row hash.

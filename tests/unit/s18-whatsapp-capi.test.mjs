@@ -160,3 +160,27 @@ test("S45: internal numbers are stored but never create a lead or carry a click 
   await recordWhatsAppAdEvents(db, events, { createOrganic: true, internalKeys: new Set() });
   assert.deepEqual(seen.map((s) => s.p_create_organic), [true, true]);
 });
+
+test("lead hygiene: staff phones on OS profiles never create a lead; a failed profile read blocks nothing; result is cached", async () => {
+  const { staffPhoneKeys } = await import("../../src/lib/whatsapp-ctwa-ingest.mjs");
+  const ref = { source_type: "ad", source_id: "120210000000001", ctwa_clid: "AfcT3sTcLiCkId_abc-123XYZ" };
+  const seen = []; let profileReads = 0; let failProfiles = false;
+  const db = {
+    rpc: async (_n, args) => { seen.push(args); return { data: { lead_created: false }, error: null }; },
+    from: (t) => { assert.equal(t, "profiles"); return { select: () => ({ not: async () => { profileReads++; return failProfiles ? { data: null, error: { code: "x" } } : { data: [{ phone: "+971500000011" }, { phone: "junk" }, { phone: null }], error: null }; } }) }; },
+  };
+  const events = [{ message_id: "a", customer_phone: "971500000011", referral: ref }, { message_id: "b", customer_phone: "971500000077", referral: ref }];
+  await recordWhatsAppAdEvents(db, events, { createOrganic: true });
+  assert.equal(seen[0].p_create_organic, false); assert.equal(seen[0].p_event.referral, null);   // staff number
+  assert.equal(seen[1].p_create_organic, true); assert.deepEqual(seen[1].p_event.referral, ref); // customer
+  await recordWhatsAppAdEvents(db, events, { createOrganic: true });
+  assert.equal(profileReads, 1); // second delivery inside 5 minutes uses the cache
+  assert.deepEqual([...await staffPhoneKeys(db)], ["971500000011"]);
+  // a failed read: no staff keys (fail open), the lead path still runs
+  const db2 = { rpc: db.rpc, from: () => ({ select: () => ({ not: async () => ({ data: null, error: { code: "x" } }) }) }) };
+  seen.length = 0; failProfiles = true;
+  const s2 = await recordWhatsAppAdEvents(db2, events, { createOrganic: true });
+  assert.equal(s2.failed, 0); assert.deepEqual(seen.map((x) => x.p_create_organic), [true, true]);
+  // no profiles table access (older fakes) behaves as before
+  assert.equal((await staffPhoneKeys({ rpc: () => {} })).size, 0);
+});

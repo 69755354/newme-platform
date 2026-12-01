@@ -26,7 +26,9 @@ export const REGISTER_HEADER = Object.freeze([
   "Master Lead ID", "Source lead ID", "Campaign ID", "Adset ID", "Ad ID", "Source URL", "Original source comment", "Test record", "Sales Lead ID", "Routed owner",
 ]);
 /** The only columns this program ever writes. */
-export const WRITE_COLUMNS = Object.freeze(["Master Lead ID", "Received at", "Intake channel", "Client", "Primary phone", "Email", "Campaign", "Ad", "Source lead ID", "Campaign ID", "Adset ID", "Ad ID"]);
+export const WRITE_COLUMNS = Object.freeze(["Master Lead ID", "Received at", "Intake channel", "Client", "Primary phone", "Email", "Campaign", "Ad", "Source lead ID", "Campaign ID", "Adset ID", "Ad ID", "Requirement / Context"]);
+/** The one column the timing backfill writes (and only into an EMPTY cell). */
+export const TIMING_COLUMN = "Requirement / Context";
 /** The id columns (AK..AN): same prefixes as the sheet importer reads back (l: / ctwa: / c: / as: / ag:). */
 export const ID_COLUMNS = Object.freeze(["Source lead ID", "Campaign ID", "Adset ID", "Ad ID"]);
 
@@ -94,12 +96,26 @@ export function idFields(lead) {
   };
 }
 
+// ---------- "When do you want to start?" (Meta instant form question start_timing) ----------
+const TIMING_LABEL = { within_1_month: "within 1 month", "1_3_months": "1-3 months", "3_6_months": "3-6 months", just_researching: "just researching" };
+/**
+ * "Start: within 1 month" for a lead whose form answer (lead.start_timing, the option key) is known, else "".
+ * An unknown option key is shown cleaned (letters, digits, space, dash) so a future form option is still visible to sales.
+ */
+export function startTimingText(lead) {
+  const raw = norm(lead?.start_timing).toLowerCase();
+  if (!raw) return "";
+  const label = TIMING_LABEL[raw] ?? raw.replace(/[^a-z0-9 -]+/g, " ").replace(/_/g, " ").replace(/\s+/g, " ").trim().slice(0, 40);
+  return label ? `Start: ${label}` : "";
+}
+
 // ---------- row ----------
 export const receivedAt = (iso) => dubaiStamp(Date.parse(iso)); // "2026-11-20 14:05" Dubai time: S29 parses it as dubai_local
 export function rowFields(lead) {
   return {
     "Master Lead ID": masterLeadId(lead), "Received at": receivedAt(lead.created_at), "Intake channel": intakeChannelLabel(lead),
     Client: norm(lead.customer_name), "Primary phone": norm(lead.phone), Email: norm(lead.email), Campaign: norm(lead.campaign_name), Ad: norm(lead.ad_name), ...idFields(lead),
+    [TIMING_COLUMN]: startTimingText(lead),
   };
 }
 /** Sparse row up to the last written column; every other cell stays "" (left for people). */
@@ -201,6 +217,34 @@ export function planIdBackfill(grid, head, leads, headerRow = REGISTER.headerRow
       cells.push({ row: headerRow + i, col: c, name, value: f[name], ref: leadRef(l.id) }); rows.add(headerRow + i); any = true;
     }
     if (!any) skip("nothing_to_fill");
+  }
+  return { cells, rows: [...rows], skipped };
+}
+
+
+// ---------- one-off backfill of the start timing into EMPTY "Requirement / Context" cells of rows already on the register ----------
+export const noteTimingBackfilled = (ms, ref) => `OS 补写开工时间 迪拜时间 ${dubaiStamp(ms)}｜来源：OS 表单答案｜线索 ${maskRef(ref)}`;
+/**
+ * grid: register from the header row (index 0). leads: OS rows {id, source, meta_leadgen_id, ctwa_clid, start_timing}.
+ * Plans ONLY the "Requirement / Context" cell of a row whose Master Lead ID is on the sheet exactly once, whose lead OS knows,
+ * whose form answer is known, and whose cell is EMPTY. A cell that holds anything (a person's text included) is never planned.
+ * Returns {cells:[{row, col, name, value, ref}], rows, skipped:{reason:count}}.
+ */
+export function planTimingBackfill(grid, head, leads, headerRow = REGISTER.headerRow) {
+  const byMaster = new Map();
+  for (const l of leads) { const t = startTimingText(l); if (t) byMaster.set(masterLeadId(l), { lead: l, text: t }); }
+  const mi = head.index["Master Lead ID"]; const ci = head.index[TIMING_COLUMN];
+  const count = new Map();
+  for (let i = 1; i < grid.length; i++) { const m = norm(grid[i]?.[mi]); if (m) count.set(m, (count.get(m) ?? 0) + 1); }
+  const cells = []; const skipped = {}; const rows = new Set();
+  const skip = (why) => { skipped[why] = (skipped[why] ?? 0) + 1; };
+  for (let i = 1; i < grid.length; i++) {
+    const r = grid[i] ?? []; const m = norm(r[mi]);
+    const hit = m ? byMaster.get(m) : null;
+    if (!hit) continue;
+    if (count.get(m) > 1) { skip("duplicate_master_id"); continue; }
+    if (norm(r[ci]) !== "") { skip("cell_not_empty"); continue; }
+    cells.push({ row: headerRow + i, col: ci, name: TIMING_COLUMN, value: hit.text, ref: leadRef(hit.lead.id) }); rows.add(headerRow + i);
   }
   return { cells, rows: [...rows], skipped };
 }

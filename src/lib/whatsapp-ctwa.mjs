@@ -7,6 +7,7 @@ import { waPhoneKey } from "./lead-contact.mjs";
 // Media, reactions and other message kinds keep only a kind marker (`body_kind`). Ad body text,
 // captions and media links are never copied out of the webhook body.
 import { isWhatsAppEventFresh } from "./whatsapp-pilot.mjs";
+import { adIdFromRefCode } from "./whatsapp-ref-codes.mjs";
 
 const CTWA_CLID = /^[A-Za-z0-9_-]{10,512}$/;
 const NUMERIC_ID = /^[0-9]{5,32}$/;
@@ -99,7 +100,13 @@ export function extractWhatsAppAdEvents(payload, channels, now = Date.now()) {
         if (!isWhatsAppEventFresh(time, now) || !Number.isFinite(acceptSince) || time < acceptSince) continue;
         const key = `${channel.waba_id}:${message.id}`;
         const previous = events.get(key);
-        const referral = inbound ? cleanReferral(message.referral) : null;
+        const body = messageBody(message);
+        let referral = inbound ? cleanReferral(message.referral) : null;
+        // No referral from Meta: an ad code in the pre-filled first message still names the ad (no click id, so no Meta event).
+        if (inbound && !referral) {
+          const adId = adIdFromRefCode(body);
+          if (adId) referral = { source_type: "ad", source_id: adId, source_url: null, headline: null, ctwa_clid: null };
+        }
         // A replay of the same message keeps the first copy's click id.
         if (previous && (previous.referral || !referral)) continue;
         events.set(key, {
@@ -111,7 +118,7 @@ export function extractWhatsAppAdEvents(payload, channels, now = Date.now()) {
           source: change.field,
           message_id: message.id,
           message_type: message.type,
-          body: messageBody(message),
+          body,
           body_kind: messageBodyKind(message.type),
           occurred_at: new Date(time).toISOString(),
           profile_name: inbound ? names.get(customer) ?? null : null,

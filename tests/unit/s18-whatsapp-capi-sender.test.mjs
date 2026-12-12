@@ -93,3 +93,12 @@ test("an unsent QualifiedLead for a lead now rated poor is skipped, not sent or 
     if (!sentCount) assert.equal(db.updates.length, 0);
   }
 });
+
+test("many unsent QualifiedLead rows for poor-rated leads do not use up the batch: a later good event is still sent", async () => {
+  const rows = [...Array.from({ length: 60 }, (_, i) => row({ id: `bad${i}`, lead_id: `bad${i}` })), row({ id: "good", lead_id: "good" })];
+  const sent = []; const db = fakeDb(rows);
+  const inner = db.from;
+  const from = (t) => { const q = inner(t); let id = null; if (t === "leads") { q.eq = (_c, v) => { id = v; return q; }; q.maybeSingle = async () => ({ data: { quality: String(id).startsWith("bad") ? "poor" : "good" }, error: null }); } return q; };
+  const summary = await sendWhatsAppCapiEvents({ ...db, from }, { execute: true, send: async (p) => sent.push(p), clock: () => NOW });
+  assert.equal(summary.skipped_rated_bad, 60); assert.equal(sent.length, 1); assert.equal(summary.delivered, 1);
+});

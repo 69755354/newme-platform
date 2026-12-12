@@ -20,6 +20,9 @@ import { META_CRM_EVENT_MAX_AGE_SECONDS } from "../src/lib/meta-lead-ads.mjs";
 // Meta accepts CRM events well inside its 28-day window; intake shares this limit.
 const MAX_AGE_SECONDS = META_CRM_EVENT_MAX_AGE_SECONDS;
 const MAX_ATTEMPTS = 5;
+// Rows read per run. Only `limit` of them are processed; the rest of the window lets events for leads rated poor (skipped, left
+// in the queue) be passed over so they never block newer events.
+const SCAN_ROWS = 500;
 
 /** Looked up at send time so no contact data or amount is copied into the queue table. Failures degrade to a plain event. */
 async function enrichment(db, row, env) {
@@ -72,7 +75,7 @@ export async function sendMetaCrmEvents(db, { execute = false, limit = 50, clock
   const queue = await db.from("meta_crm_stage_events")
     .select("id, lead_id, meta_leadgen_id, event_name, event_time, status, attempts, lease_id, lease_until")
     .in("status", ["pending", "failed", "sending"]).lt("attempts", MAX_ATTEMPTS)
-    .order("created_at", { ascending: true }).limit(limit);
+    .order("created_at", { ascending: true }).limit(SCAN_ROWS);
   if (queue.error) throw new Error("Meta CRM queue unavailable");
   const summary = { mode: execute ? "execute" : "dry_run", examined: 0,
     delivered: 0, failed: 0, busy: 0, review_required: 0, errors: 0, exhausted: 0, skipped_rated_bad: 0 };
@@ -90,6 +93,14 @@ export async function sendMetaCrmEvents(db, { execute = false, limit = 50, clock
     if (parked.error) summary.errors++;
   }
   for (const row of queue.data || []) {
+    // Queued but unsent and the lead has since been rated poor: leave it in the queue untouched (no send, no alert), and do not
+    // let it use up this run's batch.
+    if (row.event_name === "Qualified" && row.lead_id) {
+      let rated = null;
+      try { rated = (await db.from("leads").select("quality").eq("id", row.lead_id).maybeSingle())?.data?.quality ?? null; } catch { /* lookup failure: treat as not rated */ }
+      if (rated === "poor") { summary.skipped_rated_bad++; continue; }
+    }
+    if (summary.examined >= limit) break;
     summary.examined++;
     if (!execute) continue;
     try {
@@ -100,11 +111,6 @@ export async function sendMetaCrmEvents(db, { execute = false, limit = 50, clock
       const ageSeconds = Math.floor(nowMs / 1000) - row.event_time;
       // Clock skew between app and sender: defer, never retire, a not-yet-due event.
       if (ageSeconds < 0) { summary.busy++; continue; }
-      // Queued but unsent Qualified for a lead since rated poor: leave it in the queue untouched (no send, no alert).
-      if (row.event_name === "Qualified" && row.lead_id) {
-        const q = await db.from("leads").select("quality").eq("id", row.lead_id).maybeSingle();
-        if (q?.data?.quality === "poor") { summary.skipped_rated_bad++; continue; }
-      }
       let payload;
       try {
         if (ageSeconds > MAX_AGE_SECONDS) throw new Error("age");

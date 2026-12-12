@@ -195,3 +195,19 @@ test("rules: quality, quote and feedback each qualify; explicit Not fit is only 
   assert.equal(plan.counts.leads_by_feedback, 2); assert.equal(plan.counts.leads_only_by_feedback, 1);
   assert.equal(plan.counts.leads_by_quality, 1); assert.equal(plan.counts.leads_by_quote, 1);
 });
+
+test("plan: Not fit / Invalid never queues Qualified (form and WhatsApp); Qualified, quote and next-step feedback still do", () => {
+  const H = ["Master Lead ID", "Lead quality", "Opportunity stage", "Quote value AED", "Source lead ID", "Day 1 feedback"];
+  const r = (...rows) => parseRegister([H, ...rows]);
+  const kinds = (rows) => planFeedback(rows, index, empty()).items.map((i) => i.events.map((e) => e.kind));
+  assert.deepEqual(kinds(r(["META-900000000000001", "Not fit", "", "", "", "sent quotation, meeting booked"])), [["form_lost"]], "form Not fit: Lost (existing), never Qualified");
+  assert.deepEqual(kinds(r([`WA-${L.wa.id}`, "Invalid", "", "", "", ""])), []);
+  assert.deepEqual(kinds(r(["META-900000000000001", "Qualified", "", "", "", ""])), [["form_qualified"]]);
+  assert.deepEqual(kinds(r([`WA-${L.wa.id}`, "Qualified", "", "", "", ""])), [["wa_qualified"]]);
+  assert.deepEqual(kinds(r([`WA-${L.wa.id}`, "", "", "", "", "quotation sent, site visit on Monday"])), [["wa_qualified"]], "keyword trigger without a rating still sends");
+  assert.deepEqual(kinds(r(["META-900000000000001", "", "", "", "", "drawings shared"])), [["form_qualified"]]);
+  // A quote amount still reports the quote, but a Not fit row no longer sends Qualified with it.
+  assert.deepEqual(kinds(r([`WA-${L.wa.id}`, "Not fit", "", "9000", "", ""])), [["wa_quote_valued"]]);
+  assert.deepEqual(kinds(r(["META-900000000000001", "Not fit", "", "9000", "", ""])), [["form_quoted"]]);
+  assert.equal(planFeedback(r(["META-900000000000001", "Not fit", "", "9000", "", ""]), index, empty()).counts.qualified_blocked_not_fit, 1);
+});

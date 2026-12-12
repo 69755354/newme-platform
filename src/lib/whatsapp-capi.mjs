@@ -85,6 +85,9 @@ export async function sendWhatsAppCapiPayload(payload, { env = process.env, fetc
   }
 }
 
+/** OS lead quality that excludes a lead from the Qualified signal (only the determined-bad rating, nothing stricter). */
+export const isRatedBad = (quality) => quality === "poor";
+
 /**
  * Queue one event for a lead that carries a click id. Idempotent per (lead, event); never throws.
  * The waba id comes from the lead's conversation, the click id from the lead (first click).
@@ -93,7 +96,9 @@ export async function enqueueWhatsAppCapiEvent(db, leadId, eventName, { value = 
   nowSeconds = Math.floor(Date.now() / 1000) } = {}) {
   try {
     if (!WA_CAPI_EVENTS.includes(eventName)) return "skipped";
-    const lead = await db.from("leads").select("ctwa_clid").eq("id", leadId).maybeSingle();
+    const lead = await db.from("leads").select("ctwa_clid, quality").eq("id", leadId).maybeSingle();
+    // Sam 12-13: a lead the salesperson rated poor is a determined bad lead: never queue QualifiedLead for it.
+    if (eventName === "QualifiedLead" && isRatedBad(lead?.data?.quality)) return "skipped";
     const clid = normalizeCtwaClid(lead?.data?.ctwa_clid);
     if (lead?.error || !clid) return "skipped";
     const conversation = await db.from("whatsapp_conversations").select("waba_id")

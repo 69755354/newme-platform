@@ -11,6 +11,9 @@ import { hashedContactKeys } from "../src/lib/meta-crm-events.ts";
 import { buildWhatsAppCapiPayload, sendWhatsAppCapiPayload, WA_CAPI_EVENT_MAX_AGE_SECONDS } from "../src/lib/whatsapp-capi.mjs";
 
 const MAX_ATTEMPTS = 5;
+// Rows read per run. Only `limit` of them are processed; the rest of the window lets events for leads rated poor (skipped, left
+// in the queue) be passed over so they never block newer events.
+const SCAN_ROWS = 500;
 const COLUMNS = "id, lead_id, waba_id, ctwa_clid, event_name, event_time, value, currency, status, attempts, lease_id, lease_until";
 
 export async function sendWhatsAppCapiEvents(db, { execute = false, limit = 50, clock = () => Date.now(),
@@ -18,10 +21,10 @@ export async function sendWhatsAppCapiEvents(db, { execute = false, limit = 50, 
   if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new Error("Invalid send limit");
   const queue = await db.from("whatsapp_capi_events").select(COLUMNS)
     .in("status", ["pending", "failed", "sending"]).lt("attempts", MAX_ATTEMPTS)
-    .order("created_at", { ascending: true }).limit(limit);
+    .order("created_at", { ascending: true }).limit(SCAN_ROWS);
   if (queue.error) throw new Error("WhatsApp CAPI queue unavailable");
   const summary = { mode: execute ? "execute" : "dry_run", examined: 0, delivered: 0, failed: 0, busy: 0,
-    review_required: 0, errors: 0, exhausted: 0, review_pending: 0 };
+    review_required: 0, errors: 0, exhausted: 0, review_pending: 0, skipped_rated_bad: 0 };
   // A failed event that used every attempt is never picked up again: surface it so the operator sees it.
   const exhausted = await db.from("whatsapp_capi_events").select("id").in("status", ["failed", "sending"]).gte("attempts", MAX_ATTEMPTS).limit(100);
   if (exhausted.error) throw new Error("WhatsApp CAPI queue unavailable");
@@ -32,6 +35,14 @@ export async function sendWhatsAppCapiEvents(db, { execute = false, limit = 50, 
   if (parked.error) throw new Error("WhatsApp CAPI queue unavailable");
   summary.review_pending = (parked.data || []).length;
   for (const row of queue.data || []) {
+    // Queued but unsent and the lead has since been rated poor: leave it in the queue untouched (no send, no alert), and do not
+    // let it use up this run's batch.
+    if (row.event_name === "QualifiedLead" && row.lead_id) {
+      let rated = null;
+      try { rated = (await db.from("leads").select("quality").eq("id", row.lead_id).maybeSingle())?.data?.quality ?? null; } catch { /* lookup failure: treat as not rated */ }
+      if (rated === "poor") { summary.skipped_rated_bad++; continue; }
+    }
+    if (summary.examined >= limit) break;
     summary.examined++;
     if (!execute) continue;
     try {

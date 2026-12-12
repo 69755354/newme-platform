@@ -111,6 +111,12 @@ export async function enqueueMetaCrmStageEvent(
     const eventName = META_CRM_STAGE_EVENTS[stage];
     const leadgenId = normalizeLeadgenId(lead.meta_leadgen_id);
     if (!eventName || !leadgenId) return "skipped";
+    // Sam 12-13: a lead rated poor by sales never queues Qualified (only the determined-bad rating blocks it).
+    if (eventName === "Qualified") {
+      let rated: string | null = null;
+      try { rated = (await db.from("leads").select("quality").eq("id", lead.id).maybeSingle())?.data?.quality ?? null; } catch { /* lookup failure never blocks the signal */ }
+      if (rated === "poor") return "skipped";
+    }
     // crm_stage stores the funnel event, so the stage and milestone paths
     // reporting the same step (e.g. contacted / first_contact) send it once.
     const { error } = await db.from("meta_crm_stage_events").upsert({

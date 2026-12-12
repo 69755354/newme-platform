@@ -8,7 +8,7 @@ import { realpathSync as realpathOf } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { createClient } from "@supabase/supabase-js";
 import { hashedContactKeys } from "../src/lib/meta-crm-events.ts";
-import { buildWhatsAppCapiPayload, sendWhatsAppCapiPayload, WA_CAPI_EVENT_MAX_AGE_SECONDS } from "../src/lib/whatsapp-capi.mjs";
+import { isRatedBad, buildWhatsAppCapiPayload, sendWhatsAppCapiPayload, WA_CAPI_EVENT_MAX_AGE_SECONDS } from "../src/lib/whatsapp-capi.mjs";
 
 const MAX_ATTEMPTS = 5;
 const COLUMNS = "id, lead_id, waba_id, ctwa_clid, event_name, event_time, value, currency, status, attempts, lease_id, lease_until";
@@ -21,7 +21,7 @@ export async function sendWhatsAppCapiEvents(db, { execute = false, limit = 50, 
     .order("created_at", { ascending: true }).limit(limit);
   if (queue.error) throw new Error("WhatsApp CAPI queue unavailable");
   const summary = { mode: execute ? "execute" : "dry_run", examined: 0, delivered: 0, failed: 0, busy: 0,
-    review_required: 0, errors: 0, exhausted: 0, review_pending: 0 };
+    review_required: 0, errors: 0, exhausted: 0, review_pending: 0, skipped_rated_bad: 0 };
   // A failed event that used every attempt is never picked up again: surface it so the operator sees it.
   const exhausted = await db.from("whatsapp_capi_events").select("id").in("status", ["failed", "sending"]).gte("attempts", MAX_ATTEMPTS).limit(100);
   if (exhausted.error) throw new Error("WhatsApp CAPI queue unavailable");
@@ -39,6 +39,11 @@ export async function sendWhatsAppCapiEvents(db, { execute = false, limit = 50, 
       if (row.status === "sending" && Date.parse(row.lease_until || "") > nowMs) { summary.busy++; continue; }
       const ageSeconds = Math.floor(nowMs / 1000) - row.event_time;
       if (ageSeconds < 0) { summary.busy++; continue; }
+      // Already queued but not sent, and the lead has since been rated poor: leave it in the queue untouched (no send, no alert).
+      if (row.event_name === "QualifiedLead") {
+        const q = await db.from("leads").select("quality").eq("id", row.lead_id).maybeSingle();
+        if (isRatedBad(q?.data?.quality)) { summary.skipped_rated_bad++; continue; }
+      }
       let payload;
       try {
         if (ageSeconds > WA_CAPI_EVENT_MAX_AGE_SECONDS) throw new Error("age");

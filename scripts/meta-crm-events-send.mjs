@@ -75,7 +75,7 @@ export async function sendMetaCrmEvents(db, { execute = false, limit = 50, clock
     .order("created_at", { ascending: true }).limit(limit);
   if (queue.error) throw new Error("Meta CRM queue unavailable");
   const summary = { mode: execute ? "execute" : "dry_run", examined: 0,
-    delivered: 0, failed: 0, busy: 0, review_required: 0, errors: 0, exhausted: 0 };
+    delivered: 0, failed: 0, busy: 0, review_required: 0, errors: 0, exhausted: 0, skipped_rated_bad: 0 };
   // Rows that ran out of attempts are never picked up again; without this count they would sit
   // in the queue forever while every run reports success (same rule as whatsapp-capi-send.mjs).
   const exhausted = await db.from("meta_crm_stage_events").select("id")
@@ -100,6 +100,11 @@ export async function sendMetaCrmEvents(db, { execute = false, limit = 50, clock
       const ageSeconds = Math.floor(nowMs / 1000) - row.event_time;
       // Clock skew between app and sender: defer, never retire, a not-yet-due event.
       if (ageSeconds < 0) { summary.busy++; continue; }
+      // Queued but unsent Qualified for a lead since rated poor: leave it in the queue untouched (no send, no alert).
+      if (row.event_name === "Qualified" && row.lead_id) {
+        const q = await db.from("leads").select("quality").eq("id", row.lead_id).maybeSingle();
+        if (q?.data?.quality === "poor") { summary.skipped_rated_bad++; continue; }
+      }
       let payload;
       try {
         if (ageSeconds > MAX_AGE_SECONDS) throw new Error("age");

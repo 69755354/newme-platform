@@ -83,7 +83,7 @@ export function classifyRow(row) {
   const notFit = NOT_FIT.has(row.quality);
   if (!notFit && feedbackShowsNextStep(row.feedback)) rules.push("feedback");
   const outcome = rules.length ? "qualified" : notFit ? "not_fit" : "none";
-  return { outcome, rules, quote, badQuote: row.quoteRaw !== "" && quote === null && !/^0*(\.0+)?$/.test(row.quoteRaw.replace(/[,\s]/g, "")) };
+  return { outcome, rules, quote, notFit, badQuote: row.quoteRaw !== "" && quote === null && !/^0*(\.0+)?$/.test(row.quoteRaw.replace(/[,\s]/g, "")) };
 }
 
 /** Lead index from OS rows {id, meta_leadgen_id, ctwa_clid, created_at, archived}. */
@@ -124,7 +124,7 @@ export function matchLead(row, index) {
 export function planFeedback(rows, index, { existing, waba, nowMs, maxEvents = DEFAULT_MAX_EVENTS, maxLeadAgeDays = DEFAULT_MAX_LEAD_AGE_DAYS, sendLost = true }) {
   const counts = { sheet_rows: rows.length, qualified_rows: 0, rows_by_quality: 0, rows_by_quote: 0, rows_by_feedback: 0, leads_by_quality: 0, leads_by_quote: 0, leads_by_feedback: 0, leads_only_by_quality: 0, leads_only_by_quote: 0, leads_only_by_feedback: 0, not_fit_rows: 0, test_rows: 0, held_rows: 0, quote_rows: 0, bad_quote_cells: 0, unmatched: 0, unmatched_legacy: 0, archived: 0,
     too_old: 0, already_queued: 0, not_fit_wa_no_signal: 0, no_ctwa_clid_or_leadgen: 0, wa_no_waba: 0, lost_disabled: 0, deferred_by_cap: 0, duplicate_rows: 0,
-    form_qualified: 0, form_quoted: 0, form_lost: 0, wa_qualified: 0, wa_quote_valued: 0, form_quoted_os_value_known: 0 };
+    qualified_blocked_not_fit: 0, form_qualified: 0, form_quoted: 0, form_lost: 0, wa_qualified: 0, wa_quote_valued: 0, form_quoted_os_value_known: 0 };
   const items = []; const seen = new Set(); let total = 0;
   const maxAgeMs = maxLeadAgeDays * 86_400_000;
   for (const row of rows) {
@@ -144,7 +144,11 @@ export function planFeedback(rows, index, { existing, waba, nowMs, maxEvents = D
     if (lead.archived) { counts.archived++; continue; }
     const created = Date.parse(lead.created_at ?? "");
     if (!Number.isFinite(created) || nowMs - created > maxAgeMs) { counts.too_old++; continue; }
-    const qualified = c.outcome === "qualified";
+    // Sam 12-13: a row the salesperson rated Not fit / Invalid never sends Qualified, whatever else triggered it.
+    // A quote amount still reports the quote itself (unchanged); nothing else is tightened.
+    const qualified = c.outcome === "qualified" && !c.notFit;
+    const quoteOnly = c.outcome === "qualified" && c.notFit;
+    if (quoteOnly) counts.qualified_blocked_not_fit++;
     if (qualified) { for (const r of c.rules) counts[`leads_by_${r}`]++; if (c.rules.length === 1) counts[`leads_only_by_${c.rules[0]}`]++; }
     const events = [];
     const isForm = Boolean(normalizeLeadgenId(lead.meta_leadgen_id));
@@ -159,6 +163,8 @@ export function planFeedback(rows, index, { existing, waba, nowMs, maxEvents = D
       if (qualified) {
         if (!has(FORM_EVENT.qualified)) events.push({ kind: "form_qualified", stage: FORM_STAGE.qualified }); else counts.already_queued++;
         if (c.quote !== null) { if (!has(FORM_EVENT.quoted)) events.push({ kind: "form_quoted", stage: FORM_STAGE.quoted, value: c.quote, osValue: Number(lead.quotation_value) > 0 }); else counts.already_queued++; }
+      } else if (quoteOnly) {
+        if (c.quote !== null) { if (!has(FORM_EVENT.quoted)) events.push({ kind: "form_quoted", stage: FORM_STAGE.quoted, value: c.quote, osValue: Number(lead.quotation_value) > 0 }); else counts.already_queued++; }
       } else if (c.outcome === "not_fit") {
         if (!sendLost) counts.lost_disabled++;
         else if (has(FORM_EVENT.lost)) counts.already_queued++;
@@ -168,6 +174,8 @@ export function planFeedback(rows, index, { existing, waba, nowMs, maxEvents = D
     if (isWa) {
       if (qualified) {
         if (!existing.wa.has(`${lead.id}|${WA_QUALIFIED}`)) events.push({ kind: "wa_qualified" }); else counts.already_queued++;
+        if (c.quote !== null) { if (!existing.waQuote.has(lead.id)) events.push({ kind: "wa_quote_valued", value: c.quote }); else counts.already_queued++; }
+      } else if (quoteOnly) {
         if (c.quote !== null) { if (!existing.waQuote.has(lead.id)) events.push({ kind: "wa_quote_valued", value: c.quote }); else counts.already_queued++; }
       } else if (c.outcome === "not_fit") counts.not_fit_wa_no_signal++;
     }

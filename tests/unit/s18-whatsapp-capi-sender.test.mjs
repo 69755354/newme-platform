@@ -81,3 +81,15 @@ test("events already parked in review_required keep the read-only check non-zero
   const src = (await import("node:fs")).readFileSync(new URL("../../scripts/whatsapp-capi-send.mjs", import.meta.url), "utf8");
   assert.match(src, /summary\.review_pending\) process\.exitCode = 1/);
 });
+
+test("an unsent QualifiedLead for a lead now rated poor is skipped, not sent or parked; a rated-good one is sent", async () => {
+  for (const [quality, sentCount] of [["poor", 0], ["good", 1]]) {
+    const sent = []; const db = fakeDb([row()]);
+    const inner = db.from;
+    const from = (t) => { const q = inner(t); if (t === "leads") q.maybeSingle = async () => ({ data: { quality }, error: null }); return q; };
+    const summary = await sendWhatsAppCapiEvents({ ...db, from }, { execute: true, send: async (p) => sent.push(p), clock: () => NOW });
+    assert.equal(sent.length, sentCount, quality);
+    assert.equal(summary.skipped_rated_bad, sentCount ? 0 : 1);
+    if (!sentCount) assert.equal(db.updates.length, 0);
+  }
+});

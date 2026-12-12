@@ -184,3 +184,15 @@ test("lead hygiene: staff phones on OS profiles never create a lead; a failed pr
   // no profiles table access (older fakes) behaves as before
   assert.equal((await staffPhoneKeys({ rpc: () => {} })).size, 0);
 });
+
+test("QualifiedLead is not queued for a lead rated poor; good, normal and unrated still queue; other events are unaffected", async () => {
+  const mk = (quality) => fakeDb({
+    leads: [{ id: LEAD, ctwa_clid: CLID, quality }],
+    whatsapp_conversations: [{ lead_id: LEAD, first_ctwa_clid: CLID, waba_id: "987654321" }],
+  });
+  for (const [quality, expected] of [["poor", "skipped"], ["good", "queued"], ["normal", "queued"], ["pending", "queued"], [undefined, "queued"]]) {
+    assert.equal(await enqueueWhatsAppCapiEvent(mk(quality), LEAD, "QualifiedLead"), expected, String(quality));
+  }
+  assert.equal(await enqueueWhatsAppCapiEvent(mk("poor"), LEAD, "LeadSubmitted"), "queued");
+  assert.equal(await enqueueWhatsAppCapiForQuality(mk("poor"), LEAD, "good"), "skipped");
+});

@@ -5,7 +5,7 @@ S46 batch (`20261126000300`):
 
 | file | what |
 |---|---|
-| `20261213100000_s54_whatsapp_ad_id_without_click.sql` | `record_whatsapp_ad_event(jsonb,boolean)` replaced in place: a WhatsApp ad referral that carries an ad id but no click id is recorded on the conversation (`first_ad_id`, source type, time) and fills the empty ad id columns of the lead. The click id still follows "first click wins", and no Meta event is queued without a click id. Same signature, security mode, pinned `search_path`, statement limits and grants (service role only). One idempotent backfill: ad conversations with neither a click id nor an ad id take the ad id of their earliest live inbound referral, and their active leads get empty ad id columns filled. Existing values are never overwritten. |
+| `20261213100000_s54_whatsapp_ad_id_without_click.sql` | `record_whatsapp_ad_event(jsonb,boolean)` replaced in place: a WhatsApp ad referral that carries an ad id but no click id is recorded on the conversation (`first_ad_id`, source type, time) and fills the empty ad id columns of the lead. The click id still follows "first click wins", and no Meta event is queued without a click id. Same signature, security mode, pinned `search_path`, statement limits and grants (service role only). One idempotent backfill: ad conversations with neither a click id nor an ad id take the ad id of their earliest live inbound referral, and their active leads get empty ad id columns filled. Existing values are never overwritten. The backfill sits in one guarded block that is skipped only where `leads` lacks the archived / ad id / channel columns (the migration replay floor). |
 
 No table, column, policy or grant changes. Nothing here has been applied to production.
 

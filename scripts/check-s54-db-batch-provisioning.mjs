@@ -26,7 +26,7 @@ export const S54_EVENTS = Object.freeze([
   Object.freeze({
     "version": "20261213100000",
     "file": "20261213100000_s54_whatsapp_ad_id_without_click.sql",
-    "sha256": "98455cf3a076479f2b767d6ce119c1d3f8100da06d362aa95f9623ccc0e32dfa"
+    "sha256": "48891317e29e07d26f66f1f2419d3127a9c0fadfdb867e72a9ca4ba4c2f38728"
   }),
 ]);
 export const S54_PREDICATE_NAMES = Object.freeze([

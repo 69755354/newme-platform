@@ -275,42 +275,55 @@ comment on function public.record_whatsapp_ad_event(jsonb, boolean) is
 -- from the creation of the linked active lead onwards count, so a conversation whose earlier lead was archived never
 -- inherits that lead's ad. A conversation without an active linked lead is left alone (the next message re-links it).
 -- ---------------------------------------------------------------------------
-with first_ref as (
-  select distinct on (c.id) c.id, e.referral_source_id as ad_id, e.occurred_at
-    from public.whatsapp_conversations c
-    join public.leads l on l.id = c.lead_id and l.archived = false
-    join public.whatsapp_message_events e on e.conversation_id = c.id
-   where c.is_ad and c.first_ad_id is null and c.first_ctwa_clid is null
-     and e.direction = 'inbound' and not e.backfilled
-     and e.referral_source_id ~ '^[0-9]{5,32}$' and e.referral_ctwa_clid is null
-     and e.occurred_at >= l.created_at
-   order by c.id, e.occurred_at asc, e.id asc
-)
-update public.whatsapp_conversations c set
-  first_ad_id = f.ad_id,
-  first_source_type = coalesce(c.first_source_type, 'ad'),
-  first_referral_at = coalesce(c.first_referral_at, f.occurred_at)
-  from first_ref f
- where c.id = f.id and c.first_ad_id is null and c.first_ctwa_clid is null;
+-- The statements run inside one block so the file also applies on the reduced schema of the migration replay floor,
+-- whose leads table has no archived / ad id / channel columns (same reason as 20261120200000). Production has them all.
+do $backfill$
+begin
+  if (select count(*) from information_schema.columns
+       where table_schema = 'public' and table_name = 'leads'
+         and column_name in ('archived', 'ad_id', 'meta_ad_id', 'source_channel')) <> 4 then
+    raise notice 'S54 backfill skipped: public.leads has no archived / ad_id / meta_ad_id / source_channel columns (migration replay floor)';
+    return;
+  end if;
 
--- Leads: the active lead of an ad conversation that knows its ad id without a click id gets the empty ad id columns
--- filled, under the same rule as the routine (the other column empty or naming the same ad). With several such
--- conversations on one lead the earliest referral wins. The channel moves from direct to ad exactly as the routine does.
-with conv_ad as (
-  select distinct on (c.lead_id) c.lead_id, c.first_ad_id
-    from public.whatsapp_conversations c
-   where c.is_ad and c.lead_id is not null and c.first_ad_id is not null and c.first_ctwa_clid is null
-   order by c.lead_id, c.first_referral_at asc nulls last, c.id asc
-)
-update public.leads l set
-  ad_id = coalesce(l.ad_id, a.first_ad_id),
-  meta_ad_id = coalesce(l.meta_ad_id, a.first_ad_id),
-  source_channel = case when l.source_channel is null or l.source_channel = 'whatsapp_direct' then 'whatsapp_ctwa' else l.source_channel end
-  from conv_ad a
- where l.id = a.lead_id and l.archived = false
-   and (l.ad_id is null or l.meta_ad_id is null)
-   and coalesce(l.ad_id, a.first_ad_id) = a.first_ad_id
-   and coalesce(l.meta_ad_id, a.first_ad_id) = a.first_ad_id;
+  with first_ref as (
+    select distinct on (c.id) c.id, e.referral_source_id as ad_id, e.occurred_at
+      from public.whatsapp_conversations c
+      join public.leads l on l.id = c.lead_id and l.archived = false
+      join public.whatsapp_message_events e on e.conversation_id = c.id
+     where c.is_ad and c.first_ad_id is null and c.first_ctwa_clid is null
+       and e.direction = 'inbound' and not e.backfilled
+       and e.referral_source_id ~ '^[0-9]{5,32}$' and e.referral_ctwa_clid is null
+       and e.occurred_at >= l.created_at
+     order by c.id, e.occurred_at asc, e.id asc
+  )
+  update public.whatsapp_conversations c set
+    first_ad_id = f.ad_id,
+    first_source_type = coalesce(c.first_source_type, 'ad'),
+    first_referral_at = coalesce(c.first_referral_at, f.occurred_at)
+    from first_ref f
+   where c.id = f.id and c.first_ad_id is null and c.first_ctwa_clid is null;
+
+  -- Leads: the active lead of an ad conversation that knows its ad id without a click id gets the empty ad id columns
+  -- filled, under the same rule as the routine (the other column empty or naming the same ad). With several such
+  -- conversations on one lead the earliest referral wins. The channel moves from direct to ad exactly as the routine does.
+  with conv_ad as (
+    select distinct on (c.lead_id) c.lead_id, c.first_ad_id
+      from public.whatsapp_conversations c
+     where c.is_ad and c.lead_id is not null and c.first_ad_id is not null and c.first_ctwa_clid is null
+     order by c.lead_id, c.first_referral_at asc nulls last, c.id asc
+  )
+  update public.leads l set
+    ad_id = coalesce(l.ad_id, a.first_ad_id),
+    meta_ad_id = coalesce(l.meta_ad_id, a.first_ad_id),
+    source_channel = case when l.source_channel is null or l.source_channel = 'whatsapp_direct' then 'whatsapp_ctwa' else l.source_channel end
+    from conv_ad a
+   where l.id = a.lead_id and l.archived = false
+     and (l.ad_id is null or l.meta_ad_id is null)
+     and coalesce(l.ad_id, a.first_ad_id) = a.first_ad_id
+     and coalesce(l.meta_ad_id, a.first_ad_id) = a.first_ad_id;
+end
+$backfill$;
 
 -- ---------------------------------------------------------------------------
 -- Manual undo (not executed): re-run the definition of record_whatsapp_ad_event from

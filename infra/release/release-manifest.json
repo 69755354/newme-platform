@@ -329,7 +329,7 @@
       "$comment": "S54 (OS fix S54): public.record_whatsapp_ad_event(jsonb,boolean) replaced in place: a WhatsApp ad referral that carries an ad id but no click id is recorded on the conversation (first_ad_id, source type, time) and fills the empty ad id columns of the lead; the click id still follows first click wins and no Meta event is queued without one. Same signature, security mode, pinned search_path and grants. One-time idempotent backfill of existing conversations and their active leads, empty values only. No table, column, policy or grant changes.",
       "version": "20261213100000",
       "file": "20261213100000_s54_whatsapp_ad_id_without_click.sql",
-      "sha256": "98455cf3a076479f2b767d6ce119c1d3f8100da06d362aa95f9623ccc0e32dfa"
+      "sha256": "48891317e29e07d26f66f1f2419d3127a9c0fadfdb867e72a9ca4ba4c2f38728"
     }
   ],
   "companions": [

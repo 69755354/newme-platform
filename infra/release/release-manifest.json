@@ -324,6 +324,12 @@
       "version": "20261126000300",
       "file": "20261126000300_s46_quotation_value_currency_and_lock.sql",
       "sha256": "58daac00240afd9e666431755d0abc277ecc744b0f62e8995aff6753de15aebc"
+    },
+    {
+      "$comment": "S54 (OS fix S54): public.record_whatsapp_ad_event(jsonb,boolean) replaced in place: a WhatsApp ad referral that carries an ad id but no click id is recorded on the conversation (first_ad_id, source type, time) and fills the empty ad id columns of the lead; the click id still follows first click wins and no Meta event is queued without one. Same signature, security mode, pinned search_path and grants. One-time idempotent backfill of existing conversations and their active leads, empty values only. No table, column, policy or grant changes.",
+      "version": "20261213100000",
+      "file": "20261213100000_s54_whatsapp_ad_id_without_click.sql",
+      "sha256": "98455cf3a076479f2b767d6ce119c1d3f8100da06d362aa95f9623ccc0e32dfa"
     }
   ],
   "companions": [
@@ -734,6 +740,11 @@
           "name": "s46-quotation-value-currency-and-lock",
           "expect": true,
           "sql": "SELECT coalesce((SELECT count(*)=1 AND bool_and(p.prosecdef) AND bool_and(p.proconfig @> ARRAY['search_path=pg_catalog, public, pg_temp']::text[]) AND bool_and(p.prosrc LIKE '%for update%') AND bool_and(NOT has_function_privilege('anon',p.oid,'EXECUTE')) AND bool_and(NOT has_function_privilege('authenticated',p.oid,'EXECUTE')) FROM pg_catalog.pg_proc p WHERE p.oid=to_regprocedure('public.sync_lead_quotation_value(uuid,numeric)')) AND (SELECT count(*)=1 AND bool_and(pg_catalog.pg_get_triggerdef(t.oid) LIKE '%currency%') FROM pg_catalog.pg_trigger t WHERE t.tgname='trg_contract_sync_lead_value' AND t.tgenabled='O' AND NOT t.tgisinternal),false)"
+        },
+        {
+          "name": "s54-whatsapp-ad-id-without-click",
+          "expect": true,
+          "sql": "SELECT coalesce((SELECT count(*)=1 AND bool_and(p.prosecdef) AND bool_and(p.proconfig @> ARRAY['search_path=pg_catalog, public, pg_temp']::text[]) AND bool_and(p.prosrc LIKE '%S54 ad id without click id v1%') AND bool_and(p.prosrc LIKE '%S31 corrective v1%') AND bool_and(has_function_privilege('service_role',p.oid,'EXECUTE')) AND bool_and(NOT has_function_privilege('anon',p.oid,'EXECUTE')) AND bool_and(NOT has_function_privilege('authenticated',p.oid,'EXECUTE')) FROM pg_catalog.pg_proc p WHERE p.oid=to_regprocedure('public.record_whatsapp_ad_event(jsonb,boolean)')),false)"
         }
       ]
     }

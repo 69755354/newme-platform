@@ -778,6 +778,13 @@ jobs:
           PGDATABASE=newme_s46_test psql -v ON_ERROR_STOP=1 -q -f tests/database/s46-milestone-reopen.sql
           PGDATABASE=newme_s46_test psql -v ON_ERROR_STOP=1 -q -f tests/database/s46-quotation-value.sql
 
+      # S54: a WhatsApp ad referral without a click id still records the ad id on the conversation and the lead; no Meta
+      # event without a click id; one-time backfill fills empty values only. Rolled back.
+      - name: WhatsApp ad id without click id (S54)
+        run: |
+          createdb --template history newme_s54_test
+          PGDATABASE=newme_s54_test psql -v ON_ERROR_STOP=1 -q -f tests/database/s54-whatsapp-ad-id.sql
+
       # Round-4 C4. The remote-history gate decides "production ran this release's
       # SQL" by comparing a digest the server computes over the recorded
       # statements with one this repository computes over its own migration files.

@@ -61,6 +61,20 @@ test("one message with the stage and the place qualifies only when the rest is l
   assert.equal(q([first, text("Under construction villa in Dubai Hills Estate")]).qualified, true);
   assert.equal(q([first, text("Under construction")]).qualified, false);
 });
+test("review findings: stage typed after the pre-filled sentence, whole Arabic stage phrases, full + property", () => {
+  const p = "Hi NewMe, I'd like to know more about smart home for my villa. (Ref IB)";
+  // the customer keeps the pre-filled sentence and adds the stage and the place in the same message
+  assert.deepEqual(q([text(`${p} under construction, Al Barsha South 3`)]), { qualified: true, reason: "stage_and_text" });
+  assert.equal(q([text(`${p} under construction`)]).qualified, false);
+  // a stage phrase alone is never a place, whatever its length
+  for (const only of ["مرحلة التصميم", "في مرحلة التصميم", "قيد الإنشاء", "تحت الإنشاء", "مرحلة البناء", "التجديد", "in the design stage", "Under construction (can wire)"]) {
+    assert.equal(q([first, text(only)]).qualified, false, only);
+  }
+  assert.equal(q([first, text("مرحلة التصميم - الخوانيج الثانية")]).qualified, true);
+  // "full <property>" keeps the property word
+  for (const body of ["I need full house KNX", "I need full villa automation", "full apartment wiring please"]) assert.equal(hasExplicitProjectNeed(body), true, body);
+  for (const body of ["full home automation", "full automation", "full system price"]) assert.equal(hasExplicitProjectNeed(body), false, body);
+});
 test("stripPrefill removes the Ref sentence and template matches", () => {
   assert.equal(stripPrefill(`${PREFILL}. Villa in Hills area`), "Villa in Hills area");
   assert.equal(stripPrefill("Hello", ["hello"]), "");

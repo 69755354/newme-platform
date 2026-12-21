@@ -18,7 +18,6 @@ export const UNQUALIFIED_EXPIRY_SECONDS = 7 * 86_400;
 export const GATED_EVENTS = Object.freeze(["LeadSubmitted"]);
 export const QUALIFYING_MEDIA_TYPES = Object.freeze(["image", "document"]);
 
-const REF_CODE = /\(\s*ref\s*[A-Za-z0-9]{1,8}\s*\)/i;
 // The ads' pre-filled sentence when the customer deleted the "(Ref XX)" tail but kept the wording (old and new ads).
 const PREFILL_SENTENCES = [
   /(?:(?:hi|hello|hey)\b[\s,!.]*)?(?:newme\b[\s,!.]*)?i\s*(?:['’`]?d|\s+would)?\s+(?:like|want)\s+to\s+know\s+more\s+about\s+(?:an?\s+|the\s+)?(?:knx\s+)?smart\s+home\s+for\s+my\s+villa[\s.!]*/gi,
@@ -33,7 +32,9 @@ const STAGE_ID = /\bstage_(design|construction|renovation|moved_in|other)\b/i;
 const STAGE_WORDS = [
   /design(?:\s*stage)?/i, /under\s*construction/i, /construction/i, /can\s*wire/i, /renovat\w*/i, /refurb\w*/i,
   /moved\s*in/i, /already\s*(?:live|living)/i, /adding\s*features/i,
-  /تصميم/, /مرحلة\s*التصميم/, /قيد\s*(?:الإنشاء|الانشاء|البناء)/, /تحت\s*(?:الإنشاء|الانشاء|البناء)/, /إنشاء|انشاء/, /تجديد|ترميم/,
+  // Longest phrase first: the place text is what is left after these are removed, so a whole stage phrase must go in one piece.
+  /(?:في\s*)?مرحلة\s*(?:ال)?(?:تصميم|إنشاء|انشاء|بناء|تجديد|ترميم)/, /(?:قيد|تحت)\s*(?:الإنشاء|الانشاء|البناء|التجديد|الترميم)/,
+  /(?:ال)?تصميم/, /(?:ال)?(?:إنشاء|انشاء)/, /(?:ال)?(?:تجديد|ترميم)/,
   /سكنت|أسكن|اسكن|مقيم|انتقلت|تم\s*السكن/,
 ];
 
@@ -44,7 +45,8 @@ const ar = (words, { prefix = "(?:و|ف)?(?:ال|لل|بال|ل|ب)?", suffix = 
 // System / scope words. They are blanked before the property words are looked up, so "smart home" alone is not a property.
 const SCOPE_WORDS = [
   /\bknx\b/gi, /\b(?:hard[\s-]?)?wired\b/gi, /\bwiring\b/gi, /\bwhole\b/gi, /\bentire\b/gi,
-  /\bfull\s+(?:home|house|villa|building|apartment|flat|office|automation|system)\b/gi, /\bfully\s+automated\b/gi,
+  // "full house KNX" / "full villa automation": only "full" is the scope word, the property word after it must survive for the property lookup.
+  /\bfull(?=\s+(?:home|house|villa|building|apartment|flat|office)s?\b)/gi, /\bfull\s+(?:automation|system)\b/gi, /\bfully\s+automated\b/gi,
   /\b(?:home\s+)?automation\b/gi, /\bsmart\s*(?:home|house|villa|building|apartment|office|system|lighting)s?\b/gi,
   // "smart home" in Arabic names the system, not a property: blank the whole phrase first.
   new RegExp(`(?<![${AR}])(?:ال)?(?:بيت|منزل|بيوت|منازل)\\s+(?:ال)?(?:ذكي|ذكية|ذكيه|سمارت)(?![${AR}])`, "g"), /سمارت\s*هوم/g,
@@ -87,9 +89,11 @@ export function isStageAnswer(message) {
   }
   const body = typeof message.body === "string" ? message.body : "";
   if (message.message_type !== "text" || !body) return false;
-  if (REF_CODE.test(body) || FORM_HANDOFF.test(body)) return false; // the pre-filled ad sentence and the form hand-off are never an answer
-  if (STAGE_ID.test(body)) return true;
-  return STAGE_WORDS.some((re) => re.test(body));
+  // The pre-filled ad sentence and the form hand-off are never an answer; what the customer typed after the pre-filled sentence in the same message can be.
+  const typed = stripPrefill(body);
+  if (!typed) return false;
+  if (STAGE_ID.test(typed)) return true;
+  return STAGE_WORDS.some((re) => re.test(typed));
 }
 
 /** Typed text of a customer's message after removing the pre-filled sentence (empty for non-text messages). */

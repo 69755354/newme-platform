@@ -8,11 +8,16 @@ import { realpathSync as realpathOf } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { createClient } from "@supabase/supabase-js";
 import { hashedContactKeys } from "../src/lib/meta-crm-events.ts";
-import { evaluateLeadQualification, planQualifiedSend } from "../src/lib/whatsapp-capi-qualify.mjs";
+import { decideLeadSubmitted, evaluateLeadQualification, planQualifiedSend, salesFeedbackVerdict } from "../src/lib/whatsapp-capi-qualify.mjs";
 import { buildWhatsAppCapiPayload, sendWhatsAppCapiPayload, WA_CAPI_EVENT_MAX_AGE_SECONDS } from "../src/lib/whatsapp-capi.mjs";
 
 const WA_CAPI_TABLE = "whatsapp_capi_events";
 const MAX_ATTEMPTS = 5;
+// A LeadSubmitted event that will not be sent is parked by setting attempts to the maximum while the status stays pending (the
+// status CHECK has no value for it, so no migration). The number also records why: 5 = the customer's words never qualified,
+// 6 = sales said the lead is invalid. To release one by hand: set attempts back to 0.
+const PARKED_UNQUALIFIED = MAX_ATTEMPTS;
+const PARKED_SALES_INVALID = MAX_ATTEMPTS + 1;
 // Rows read per run. Only `limit` of them are processed; the rest of the window lets events for leads rated poor (skipped, left
 // in the queue) be passed over so they never block newer events.
 const SCAN_ROWS = 500;
@@ -26,7 +31,7 @@ export async function sendWhatsAppCapiEvents(db, { execute = false, limit = 50, 
     .order("created_at", { ascending: true }).limit(SCAN_ROWS);
   if (queue.error) throw new Error("WhatsApp CAPI queue unavailable");
   const summary = { mode: execute ? "execute" : "dry_run", examined: 0, delivered: 0, failed: 0, busy: 0,
-    review_required: 0, errors: 0, exhausted: 0, review_pending: 0, skipped_rated_bad: 0, held_unqualified: 0, skipped_unqualified: 0, skip_mark_failed: 0 };
+    review_required: 0, errors: 0, exhausted: 0, review_pending: 0, skipped_rated_bad: 0, held_unqualified: 0, skipped_unqualified: 0, skip_mark_failed: 0, sales_valid: 0, held_sales_invalid: 0, skipped_sales_invalid: 0 };
   // A failed event that used every attempt is never picked up again: surface it so the operator sees it.
   const exhausted = await db.from("whatsapp_capi_events").select("id").in("status", ["failed", "sending"]).gte("attempts", MAX_ATTEMPTS).limit(100);
   if (exhausted.error) throw new Error("WhatsApp CAPI queue unavailable");
@@ -37,47 +42,77 @@ export async function sendWhatsAppCapiEvents(db, { execute = false, limit = 50, 
   if (parked.error) throw new Error("WhatsApp CAPI queue unavailable");
   summary.review_pending = (parked.data || []).length;
   for (const row of queue.data || []) {
-    // Queued but unsent and the lead has since been rated poor: leave it in the queue untouched (no send, no alert), and do not
-    // let it use up this run's batch.
+    // Queued but unsent and sales have since said the lead is invalid (poor / fake / job seeker / duplicate; Sam 12-22: an invalid lead's
+    // unsent events are not sent): leave it in the queue untouched (no send, no alert), and do not let it use up this run's batch.
+    // When the rating cannot be read the event waits for the next run instead of being sent blind.
     if (row.event_name === "QualifiedLead" && row.lead_id) {
-      let rated = null;
-      try { rated = (await db.from("leads").select("quality").eq("id", row.lead_id).maybeSingle())?.data?.quality ?? null; } catch { /* lookup failure: treat as not rated */ }
-      if (rated === "poor") { summary.skipped_rated_bad++; continue; }
+      let rated = null; let unread = false;
+      try { const read = await db.from("leads").select("quality, stage").eq("id", row.lead_id).maybeSingle(); if (read?.error) unread = true; else rated = read?.data ?? null; } catch { unread = true; }
+      if (unread) { summary.busy++; continue; }
+      // the same reading of "sales said invalid" as for LeadSubmitted (rating, or the stage marked fake while unrated)
+      if (salesFeedbackVerdict({ lead: { quality: rated?.quality, stage: rated?.stage } }).verdict === "invalid") { summary.skipped_rated_bad++; continue; }
     }
-    // Sam 12-21: LeadSubmitted goes out only for a qualified conversation (stage answer + typed place, an image/file, or an explicit
-    // project need; the sales rating is not part of it). Otherwise it stays pending untouched and is judged again on every run with the
-    // customer's latest messages, so a later answer still releases it. Once 7 days old it is parked as skipped_unqualified: status stays
-    // pending but attempts is set to the maximum, which takes it out of the queue query without a migration (the status CHECK has no such
-    // value) and out of the alerts (exhausted counts only failed/sending). To release one: set attempts back to 0. Other events are unaffected.
+    // Sam 12-22 ("leads serve sales"): for LeadSubmitted the sales feedback is read first. Valid -> send once, whatever the customer
+    // wrote. Invalid -> not sent. No feedback yet (default / empty values) -> the customer's own words decide (stage answer + place,
+    // or an explicit project need; attachments never count). An event that may not be sent stays pending untouched and is judged again
+    // on every run, so later feedback or a later answer still releases it. Once 7 days old it is parked: status stays pending but
+    // attempts is set to the maximum (5 = words never qualified, 6 = sales said invalid), which takes it out of the queue query and out
+    // of the alerts (exhausted counts only failed/sending). 7 days is also the age Meta accepts for the click time, so feedback that
+    // arrives later cannot be sent. Other events are unaffected.
     if (row.event_name === "LeadSubmitted") {
-      let action = "hold";
+      let action = "hold"; let reason = "none";
       try {
-        // Any read error holds the event: never send and never expire on incomplete information.
-        const conversations = await db.from("whatsapp_conversations").select("id").eq("lead_id", row.lead_id).eq("waba_id", row.waba_id).limit(20);
-        if (conversations.error) throw new Error("conversation");
-        const ids = (conversations.data || []).map((c) => c.id).filter(Boolean);
-        let history = [];
-        if (ids.length) {
-          // Newest first, so a long conversation is still judged on its latest messages.
-          const read = await db.from("whatsapp_message_events").select("direction, message_type, body").in("conversation_id", ids)
-            .eq("direction", "inbound").order("occurred_at", { ascending: false }).limit(300);
-          if (read.error) throw new Error("messages");
-          history = (read.data || []).slice().reverse();
+        // Any read error holds the event: never send and never park on incomplete information.
+        const lead = await db.from("leads").select("quality, stage, final_status, quotation_value").eq("id", row.lead_id).maybeSingle();
+        if (lead.error) throw new Error("lead");
+        let sales = salesFeedbackVerdict({ lead: lead.data });
+        if (sales.verdict === "none") {
+          // No rating, amount or stage: a QualifiedLead event for the same lead also comes only from sales actions (see the gate's header).
+          const qualified = await db.from(WA_CAPI_TABLE).select("id").eq("lead_id", row.lead_id).eq("event_name", "QualifiedLead").limit(1);
+          if (qualified.error) throw new Error("qualified");
+          sales = salesFeedbackVerdict({ lead: lead.data, hasQualifiedEvent: (qualified.data || []).length > 0 });
         }
+        let qualification = null;
+        if (sales.verdict === "none") {
+          const conversations = await db.from("whatsapp_conversations").select("id").eq("lead_id", row.lead_id).eq("waba_id", row.waba_id).limit(20);
+          if (conversations.error) throw new Error("conversation");
+          const ids = (conversations.data || []).map((c) => c.id).filter(Boolean);
+          let history = [];
+          if (ids.length) {
+            // Newest first, so a long conversation is still judged on its latest messages.
+            const read = await db.from("whatsapp_message_events").select("direction, message_type, body").in("conversation_id", ids)
+              .eq("direction", "inbound").order("occurred_at", { ascending: false }).limit(300);
+            if (read.error) throw new Error("messages");
+            history = (read.data || []).slice().reverse();
+          }
+          qualification = evaluateLeadQualification({ messages: history });
+        }
+        const decision = decideLeadSubmitted({ sales, qualification });
+        reason = decision.reason;
         action = planQualifiedSend({ eventName: row.event_name, createdAtMs: Date.parse(row.created_at || ""), eventTimeSec: Number(row.event_time),
-          nowMs: clock(), qualification: evaluateLeadQualification({ messages: history }) });
-      } catch { action = "hold"; }
-      // Only an untouched pending row is ever parked; anything else just waits.
-      if (action === "hold" || (action === "skip" && row.status !== "pending")) { summary.held_unqualified++; continue; }
-      if (action === "skip") {
-        if (execute) {
-          try {
-            const marked = await db.from(WA_CAPI_TABLE).update({ attempts: MAX_ATTEMPTS }).eq("id", row.id).eq("status", row.status).eq("attempts", row.attempts).select("id").maybeSingle();
-            if (marked.error) summary.skip_mark_failed++; else summary.skipped_unqualified++;
-          } catch { summary.skip_mark_failed++; }
-        } else summary.skipped_unqualified++;
+          nowMs: clock(), qualification: decision });
+      } catch { action = "hold"; reason = "none"; }
+      // A pending row, or one whose earlier send failed, is parked (back to pending, so it raises no alert); a row being sent just waits.
+      // A row left in "sending" by a run that stopped is parked too once its lease is over.
+      const stale = row.status === "sending" && !(Date.parse(row.lease_until || "") > clock());
+      if (action === "hold" || (action === "skip" && row.status !== "pending" && row.status !== "failed" && !stale)) {
+        summary.held_unqualified++; if (reason === "sales_invalid") summary.held_sales_invalid++;
         continue;
       }
+      if (action === "skip") {
+        const count = () => { summary.skipped_unqualified++; if (reason === "sales_invalid") summary.skipped_sales_invalid++; };
+        if (execute) {
+          try {
+            const marked = await db.from(WA_CAPI_TABLE).update({ status: "pending", attempts: reason === "sales_invalid" ? PARKED_SALES_INVALID : PARKED_UNQUALIFIED })
+              .eq("id", row.id).eq("status", row.status).eq("attempts", row.attempts).select("id").maybeSingle();
+            // no row back = somebody else changed it in between: not parked, judged again next run
+            if (marked.error) summary.skip_mark_failed++; else if (marked.data) count();
+          } catch { summary.skip_mark_failed++; }
+        } else count();
+        continue;
+      }
+      // Counted when the event is released for sending by the sales feedback (also in a dry run); delivery is reported by `delivered`.
+      if (reason === "sales_valid" && summary.examined < limit) summary.sales_valid++;
     }
     if (summary.examined >= limit) break;
     summary.examined++;

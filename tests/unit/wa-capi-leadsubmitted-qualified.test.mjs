@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { evaluateLeadQualification, hasExplicitProjectNeed, planQualifiedSend, stripPrefill } from "../../src/lib/whatsapp-capi-qualify.mjs";
+import { evaluateLeadQualification, hasExplicitProjectNeed, isPlaceText, planQualifiedSend, stripPrefill } from "../../src/lib/whatsapp-capi-qualify.mjs";
 import { messageBody, messageBodyKind } from "../../src/lib/whatsapp-ctwa.mjs";
 import { sendWhatsAppCapiEvents } from "../../scripts/whatsapp-capi-send.mjs";
 
@@ -22,8 +22,11 @@ test("stage answer but the only text is the pre-filled sentence does not qualify
   assert.equal(q([first, stage()]).qualified, false);
   assert.equal(evaluateLeadQualification({ messages: [stage(), text("Hello there my friend")], templates: ["Hello there my friend"] }).qualified, false);
 });
-test("a typed text of fewer than 8 characters after the stage answer does not qualify", () => {
+test("a short typed text after the stage answer qualifies only when it is a known place name", () => {
+  // corrected 12-22: the old assertion refused every text under 8 characters, which also refused "JVC" and "Mirdif"
   assert.equal(q([first, stage(), text("Hills")]).qualified, false);
+  for (const body of ["ok", "yes", "Hello", "تمام", "12345"]) assert.equal(q([first, stage(), text(body)]).qualified, false, body);
+  for (const body of ["JVC", "jvc", "Mirdif", "دبي", "RAK", "Al Ain", "العين", "Yas", "DSO", "بالشارقة"]) assert.deepEqual(q([first, stage(), text(body)]), { qualified: true, reason: "stage_and_text" }, body);
 });
 test("typed text without any stage answer and without a project need does not qualify", () => {
   assert.equal(q([first, text("Emirates Hills, plot 12 please call me")]).qualified, false);
@@ -31,10 +34,19 @@ test("typed text without any stage answer and without a project need does not qu
   assert.equal(q([first, text("smart home")]).qualified, false);
   assert.equal(q([first, text("I need wireless switches, Zigbee")]).qualified, false);
 });
-test("an image or a document qualifies", () => {
-  assert.equal(q([first, { direction: "inbound", message_type: "image", body: null }]).reason, "media");
-  assert.equal(q([first, { direction: "inbound", message_type: "document", body: null }]).reason, "media");
-  assert.equal(q([first, { direction: "outbound", message_type: "image", body: null }]).qualified, false);
+test("an image or a document qualifies only together with a stage answer or project text", () => {
+  // corrected 12-22: the old assertion took any attachment for drawings (an unrelated photo, a CV)
+  const image = { direction: "inbound", message_type: "image", body: null };
+  const file = { direction: "inbound", message_type: "document", body: null };
+  assert.equal(q([first, image]).qualified, false);
+  assert.equal(q([first, file]).qualified, false);
+  assert.equal(q([first, image, text("Thank you")]).qualified, false);
+  assert.equal(q([first, stage(), image]).reason, "media");
+  assert.equal(q([first, file, stage()]).reason, "media");
+  assert.equal(q([first, file, text("this is the floor plan")]).reason, "media");
+  assert.equal(q([first, image, text("my villa")]).reason, "media");
+  assert.equal(q([first, image, text("مخطط الفيلا")]).reason, "media");
+  assert.equal(q([first, { direction: "outbound", message_type: "image", body: null }, stage()]).qualified, false);
 });
 test("the sales rating is not part of this gate", () => {
   assert.equal(evaluateLeadQualification({ messages: [first], rating: "good" }).qualified, false);
@@ -222,11 +234,14 @@ test("scenario 4a: the customer states a concrete project need -> sent once", as
   await s.run(NOW + 10 * MIN);
   assert.equal(s.sent.length, 1);
 });
-test("scenario 4b: the customer sends a drawing (image or file) -> sent once", async () => {
+test("scenario 4b: the customer answers the stage and sends a drawing (image or file) -> sent once; the attachment alone is held", async () => {
   for (const type of ["image", "document"]) {
     const s = scenario();
     assert.equal((await s.run(NOW)).held_unqualified, 1);
-    s.say(NOW + 2 * MIN, type);
+    s.say(NOW + MIN, type);
+    assert.equal((await s.run(NOW + 2 * MIN)).held_unqualified, 1); // corrected 12-22: an attachment alone is not a drawing
+    assert.equal(s.sent.length, 0, type);
+    s.say(NOW + 3 * MIN, "interactive", "Design stage [stage_design]");
     assert.equal((await s.run(NOW + 5 * MIN)).delivered, 1);
     await s.run(NOW + 10 * MIN);
     assert.equal(s.sent.length, 1, type);
@@ -234,7 +249,8 @@ test("scenario 4b: the customer sends a drawing (image or file) -> sent once", a
 });
 test("scenario 5: after it was sent, more chat and more drawings never send it again", async () => {
   const s = scenario();
-  s.say(NOW + MIN, "document");
+  s.say(NOW + MIN, "interactive", "Renovation [stage_renovation]");
+  s.say(NOW + MIN + 1, "document");
   assert.equal((await s.run(NOW + 5 * MIN)).delivered, 1);
   s.say(NOW + 6 * MIN, "text", "Here is the villa floor plan, full KNX please quote");
   s.say(NOW + 7 * MIN, "document"); s.say(NOW + 8 * MIN, "image");
@@ -262,6 +278,7 @@ test("sender: still unqualified after 7 days is parked once (skipped_unqualified
 test("sender: qualifying on day 6 is still sent", async () => {
   const s = scenario();
   await s.run(NOW + 5 * 86400_000);
+  s.say(NOW + 6 * 86400_000 - MIN, "interactive", "Moved in [stage_moved_in]");
   s.say(NOW + 6 * 86400_000, "image");
   assert.equal((await s.run(NOW + 6 * 86400_000 + MIN)).delivered, 1);
 });
@@ -288,4 +305,69 @@ test("sender: QualifiedLead and Purchase behave as before even with an empty con
   const s = await sendWhatsAppCapiEvents(db, { execute: true, limit: 2, send: async (p) => { sent.push(p); }, clock: () => NOW });
   assert.equal(s.delivered, 2); assert.equal(s.held_unqualified, 1);
   assert.deepEqual(sent.map((p) => p.data[0].event_name).sort(), ["Purchase", "QualifiedLead"]);
+});
+
+// ---- 12-22 review: counter-examples. Each scenario is one conversation run through the sender several times. ----
+const STAGE = ["interactive", "Under construction (can wire) [stage_construction]"];
+/** Runs the sender after every message and twice more afterwards; returns how many LeadSubmitted events went out. */
+async function sentCount(steps) {
+  const s = scenario();
+  let at = NOW;
+  await s.run(at);
+  for (const [type, body] of steps) { at += 6 * MIN; s.say(at, type, body); at += MIN; await s.run(at); }
+  for (const later of [at + 5 * MIN, at + 86400_000]) await s.run(later);
+  return s.sent.length;
+}
+test("review scenarios 1-8: the eight cases the live version f23d330d got wrong", async () => {
+  // a short place name after the stage answer -> exactly once
+  assert.equal(await sentCount([STAGE, ["text", "JVC"]]), 1);
+  assert.equal(await sentCount([STAGE, ["text", "Mirdif"]]), 1);
+  assert.equal(await sentCount([STAGE, ["text", "دبي"]]), 1);
+  // courtesy, a general price question, a refusal -> never
+  assert.equal(await sentCount([STAGE, ["text", "Thank you"]]), 0);
+  assert.equal(await sentCount([STAGE, ["text", "How much?"]]), 0);
+  assert.equal(await sentCount([["text", "I don't need a quotation"]]), 0);
+  assert.equal(await sentCount([STAGE, ["text", "No need for a quotation, thanks"]]), 0);
+  // an unrelated photo, a job seeker's CV -> never
+  assert.equal(await sentCount([["image", null]]), 0);
+  assert.equal(await sentCount([["image", null], ["text", "Nice"]]), 0);
+  assert.equal(await sentCount([["document", null]]), 0);
+  assert.equal(await sentCount([["text", "Please find my CV, I am looking for a job in Dubai"], ["document", null]]), 0);
+  assert.equal(await sentCount([STAGE, ["text", "أبحث عن وظيفة في دبي"], ["document", null]]), 0);
+});
+test("review scenarios 9-13: delayed answers and repeats", async () => {
+  assert.equal(await sentCount([]), 0);                                              // 9 only the pre-filled sentence
+  assert.equal(await sentCount([STAGE]), 0);                                         // 10 only the stage
+  assert.equal(await sentCount([STAGE, ["text", "Dubai Hills Estate, Sidra 2"]]), 1); // 11 the place one sender run later
+  assert.equal(await sentCount([STAGE, ["text", "JVC"], ["text", "JVC"], ["image", null], ["text", "Mirdif"], STAGE]), 1); // 12 repeats after it was sent
+  assert.equal(await sentCount([["text", "Thank you"], ["text", "How much?"], STAGE, ["text", "Al Barsha"]]), 1); // 13 unqualified chat first, qualified later
+});
+test("a place without a stage answer never qualifies", async () => {
+  for (const body of ["JVC", "Mirdif", "دبي", "Dubai Hills Estate, Sidra 2", "Abu Dhabi", "villa 12, street 4, Al Barsha South"]) {
+    assert.deepEqual(q([first, text(body)]), { qualified: false, reason: "none" }, body);
+    assert.equal(await sentCount([["text", body]]), 0, body);
+  }
+});
+test("what counts as a place after the stage answer", () => {
+  const yes = ["JVC", "Mirdif", "دبي", "in JVC", "Thank you, it is in Arabian Ranches", "Sobha Hartland", "plot 55", "شارع 12", "منطقة الورقاء", "Wasl Gate phase 4", "Khalifa City A", "abudhabi", "Sharja"];
+  const no = ["Thank you", "Thanks a lot", "How much?", "How much is it", "What is the price", "price please", "ok", "Hello", "Hi good morning", "yes please", "I want smart home",
+    "send details", "send me the catalogue please", "Not interested", "I don't need it", "No need, thanks", "wrong number", "شكرا", "كم السعر", "السلام عليكم", "لا أريد", "غير مهتم", "Can you call me?", "what areas do you cover?", "اين موقعكم", "Where is your showroom", "I will send later", "call me tomorrow", "ok thanks i will visit showroom"];
+  for (const body of yes) { assert.equal(isPlaceText(body), true, body); assert.equal(q([first, stage(), text(body)]).qualified, true, body); }
+  for (const body of no) { assert.equal(isPlaceText(body), false, body); assert.equal(q([first, stage(), text(body)]).qualified, false, body); }
+});
+test("a refusal is not a project need; a job seeker never qualifies", () => {
+  for (const body of ["I don't need a quotation", "No need for a quotation", "not interested in a site visit", "we do not want any quotation now", "لا أريد عرض سعر", "مش محتاج عرض سعر", "I don't want KNX for my villa"]) {
+    assert.equal(hasExplicitProjectNeed(body), false, body);
+    assert.equal(q([text(NEW_PREFILL), text(body)]).qualified, false, body);
+  }
+  // only the declining sentence is left out
+  assert.equal(hasExplicitProjectNeed("No thanks, wrong person. My brother needs KNX for his villa"), true);
+  for (const body of ["I am looking for a job, I know KNX and villa automation", "Any vacancy? I do home automation for villas", "أبحث عن وظيفة فني KNX للفلل"]) {
+    assert.equal(q([text(NEW_PREFILL), stage(), text(body), { direction: "inbound", message_type: "document", body: null }, text("Dubai")]).qualified, false, body);
+  }
+});
+test("typed stage words are whole words", () => {
+  assert.equal(q([first, text("I am an interior designer"), text("JVC")]).qualified, false);
+  assert.equal(q([first, text("reconstruction company"), text("Mirdif")]).qualified, false);
+  assert.equal(q([first, text("design stage"), text("JVC")]).qualified, true);
 });

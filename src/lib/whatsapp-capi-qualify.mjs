@@ -125,8 +125,8 @@ const REFUSAL = [
 const JOB_SEEKER = [
   // "resume" alone is also a verb ("we will resume construction"): it counts only next to my / attached / sending.
   /\b(?:my|attached|attaching|sending)\s+(?:(?:you|my|the|an?|updated|latest|new|current|detailed)\s+){0,3}resume\b|\bresume\s+(?:attached|is\s+attached|for\s+your)\b/i,
-  /\b(?:cv|c\.v\.?|résumé|curriculum\s+vitae|vacanc(?:y|ies)|(?:are|r)\s+(?:you|u)\s+hiring|(?:you|u)\s+(?:guys\s+)?hiring|hiring\s*\?|recruit\w*|any\s+openings?|looking\s+for\s+(?:an?\s+|any\s+|new\s+|better\s+)?opportunit\w+|(?:with|have|having|has)\s+(?:\d+\+?\s+years?\s+)?(?:of\s+)?experience\s+in|openings?\s+(?:with|at|in)\s+(?:you|your|newme)|years?(?:\s+of)?\s+experience|3ayez\s+sho(?:8|gh)l|adawer\s+(?:3ala\s+)?sho(?:8|gh)l|internship|job\s+(?:opening|opportunit\w+|application)|apply(?:ing)?\s+for|looking\s+for\s+(?:a\s+|any\s+)?(?:job|work|position)|job\s+seeker|any\s+jobs?)\b/i,
-  /وظيف(?:ة|ه)|وظائف|سيرت?ي?\s*(?:ال)?ذاتي(?:ة|ه)|(?:ال)?سيرة\s*(?:ال)?ذاتية|توظيف|شاغر|ابحث\s+عن\s+(?:عمل|شغل)|أبحث\s+عن\s+(?:عمل|شغل)|فرص(?:ة|ه)?\s+عمل|(?:ابحث|أبحث)\s+عن\s+فرص|خبر(?:ة|ه|تي)\s+(?:في|ب)/,
+  /\b(?:cv|c\.v\.?|résumé|curriculum\s+vitae|vacanc(?:y|ies)|(?:are|r)\s+(?:you|u)\s+hiring|(?:you|u)\s+(?:guys\s+)?hiring|hiring\s*\?|recruit\w*|any\s+openings?|looking\s+for\s+(?:an?\s+|any\s+|new\s+|better\s+)?opportunit\w+|(?:i|i['’`]?ve|i['’`]?m|im|my|myself)\b[^.?!\n]{0,80}\bexperience\s+in|openings?\s+(?:with|at|in)\s+(?:you|your|newme)|(?:i|i['’`]?ve|i['’`]?m|im|my|myself)\b[^.?!\n]{0,80}\byears?(?:\s+of)?\s+experience|\b\d+\+?\s+years?(?:\s+of)?\s+experience\s+(?:as|in)|3ayez\s+sho(?:8|gh)l|adawer\s+(?:3ala\s+)?sho(?:8|gh)l|internship|job\s+(?:opening|opportunit\w+|application)|apply(?:ing)?\s+for|looking\s+for\s+(?:a\s+|any\s+)?(?:job|work|position)|job\s+seeker|any\s+jobs?)\b/i,
+  /وظيف(?:ة|ه)|وظائف|سيرت?ي?\s*(?:ال)?ذاتي(?:ة|ه)|(?:ال)?سيرة\s*(?:ال)?ذاتية|توظيف|شاغر|ابحث\s+عن\s+(?:عمل|شغل)|أبحث\s+عن\s+(?:عمل|شغل)|فرص(?:ة|ه)?\s+عمل|(?:ابحث|أبحث)\s+عن\s+فرص|(?<!(?:عندكم|لديكم|عندك|لديك)\s)خبر(?:ة|ه)\s+(?:\d+|[٠-٩]+)|خبرتي\s+(?:في|ب)|(?<!(?:عندكم|لديكم|عندك|لديك)\s)خبر(?:ة|ه)\s+في\s+(?:ال)?(?:مجال|أنظمة|انظمة|تركيب|برمجة)/,
 ];
 // Selling to us or checking the market, in their own words: the whole conversation is not a customer (like a job seeker).
 const NOT_A_CUSTOMER = [
@@ -134,6 +134,8 @@ const NOT_A_CUSTOMER = [
   /\b(?:send|share)\s+you\s+our\s+(?:catalog(?:ue)?|quotation|price\s*list|offer|company\s+profile)\b/i, /\bour\s+(?:catalog(?:ue)?|price\s*list)\s+and\s+quotation\b|\bour\s+catalog(?:ue)?\s+and\b/i,
   /\bnot\s+for\s+(?:any|a)\s+project\b/i, /\b(?:checking|check)\s+(?:the\s+)?market\s+(?:rates?|prices?)\b/i, /\b(?:also|too)\s+in\s+(?:the\s+)?(?:home\s+automation|smart\s+home|same)\s+(?:field|business|industry|line)\b/i,
   /\bcompare\s+with\s+ours\b/i, /\bsample\s+quotation\b/i,
+  // says there is no project at all
+  /\bno\s+(?:project|villa)\b/i, /\b(?:do\s*not|don['’`]?t|dont)\s+have\s+(?:an?|any)\s+(?:project|villa)\b/i,
   // contacted us without meaning to
   /\b(?:clicked|pressed|tapped|sent|messaged|texted)\s+(?:\w+\s+){0,2}by\s+(?:accident|mistake)\b|\baccidentally\b/i,
 ];
@@ -182,7 +184,9 @@ export function withoutRefusals(typed) {
     if (!declines(pieces[i])) continue;
     // "I do not want wireless I want wired KNX for my villa", "ما ابي لاسلكي ابي سلكي": what follows the last "I want / I need /
     // please send / ابي / أريد" is kept when that tail does not decline by itself.
-    const tailAt = [...pieces[i].matchAll(AFFIRMS)].map((m) => m.index).filter((at) => at > 0).pop();
+    // The tail must start after the refusal itself has ended: in "I don't think I need a quotation" the "I need" is still governed by it.
+    const refusalEnd = Math.min(...REFUSAL.map((re) => { const m = re.exec(pieces[i]); return m ? m.index + m[0].length : Infinity; }));
+    const tailAt = [...pieces[i].matchAll(AFFIRMS)].map((m) => m.index).filter((at) => at > 0 && at >= refusalEnd).pop();
     if (tailAt !== undefined && !declines(pieces[i].slice(tailAt)) && !/^\s*(?:لا|ما|مو|مش)\s*$/.test(pieces[i].slice(Math.max(0, tailAt - 4), tailAt))) { pieces[i] = pieces[i].slice(tailAt); continue; }
     drop.add(i);
     // "... a quote but no longer need it" / "... a site visit but not now": a refusal that points back takes the part before it along
@@ -278,7 +282,7 @@ export function handwrittenText(message, templates = []) {
   return stripPrefill(message.body, templates);
 }
 
-const NOT_A_REQUEST = /\b(?:already|got|received|have\s+(?:an?|the|your)|had|your|their|his|her|last\s+(?:year|time|month|week)|(?:an)?other\s+compan\w+|too\s+(?:expensive|high)|was|were)\b/i;
+const NOT_A_REQUEST = /\b(?:already|got|received|had|last\s+(?:year|time|month|week)|(?:an)?other\s+compan\w+|too\s+(?:expensive|high)|(?:your|their|his|her|the)\s+quot\w*\s+(?:was|is|were))\b/i;
 /** True when hand-typed text (pre-filled sentence already removed) states a concrete project need. */
 export function hasExplicitProjectNeed(text) {
   if (typeof text !== "string" || !text.trim() || isJobSeekerText(text)) return false;

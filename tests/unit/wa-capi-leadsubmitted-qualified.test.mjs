@@ -840,3 +840,23 @@ test("sender (white-box review): past the click-time window nothing is sent or l
   const s3 = await sendWhatsAppCapiEvents(unread, { execute: true, send: async (p) => { out.push(p); }, clock: () => NOW });
   assert.equal(s3.busy, 1); assert.equal(out.length, 0);
 });
+test("review of #639: requests with 'your', questions about our experience, a need still governed by a refusal, a stale sending row", async () => {
+  for (const body of ["Please send your quotation", "Can you send me your proposal?", "Please arrange a site visit with your engineer", "Do you have experience in KNX? I need a quotation.", "هل عندكم خبرة في KNX؟ أريد عرض سعر للفيلا"]) {
+    assert.equal(hasExplicitProjectNeed(body), true, body);
+    assert.equal(await sentCount([["text", body]]), 1, body);
+  }
+  for (const body of ["I don't think I need a quotation", "I do not think we need a site visit", "Your quotation was too expensive last year", "no project now, I live in Dubai"]) {
+    assert.equal(hasExplicitProjectNeed(body), false, body);
+    assert.equal(await sentCount([STAGE, ["text", body]]), 0, body);
+  }
+  // a row left in "sending" by a run that stopped: parked once past 7 days and the lease is over; an active lease is left alone
+  const db = memoryDb({ events: [ev({ status: "sending", attempts: 1, lease_id: "x", lease_until: new Date(NOW + MIN).toISOString() })], messages: [] });
+  const run = (at) => sendWhatsAppCapiEvents(db, { execute: true, send: async () => { throw new Error("must not send"); }, clock: () => at });
+  assert.equal((await run(NOW + 30_000)).held_unqualified, 1); assert.equal(db.tables.whatsapp_capi_events[0].status, "sending");
+  assert.equal((await run(NOW + 8 * 86400_000)).skipped_unqualified, 1);
+  assert.equal(db.tables.whatsapp_capi_events[0].status, "pending"); assert.equal(db.tables.whatsapp_capi_events[0].attempts, 5);
+  // QualifiedLead of a lead whose stage sales marked fake (rating still the default) waits like its LeadSubmitted
+  const q2 = memoryDb({ events: [ev({ event_name: "QualifiedLead" })], messages: [] }); q2.tables.leads[0].stage = "fake"; const out = [];
+  const r = await sendWhatsAppCapiEvents(q2, { execute: true, send: async (p) => { out.push(p); }, clock: () => NOW });
+  assert.equal(r.skipped_rated_bad, 1); assert.equal(out.length, 0);
+});

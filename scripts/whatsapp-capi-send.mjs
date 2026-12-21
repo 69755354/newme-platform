@@ -8,7 +8,7 @@ import { realpathSync as realpathOf } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { createClient } from "@supabase/supabase-js";
 import { hashedContactKeys } from "../src/lib/meta-crm-events.ts";
-import { SALES_INVALID_QUALITY, decideLeadSubmitted, evaluateLeadQualification, planQualifiedSend, salesFeedbackVerdict } from "../src/lib/whatsapp-capi-qualify.mjs";
+import { decideLeadSubmitted, evaluateLeadQualification, planQualifiedSend, salesFeedbackVerdict } from "../src/lib/whatsapp-capi-qualify.mjs";
 import { buildWhatsAppCapiPayload, sendWhatsAppCapiPayload, WA_CAPI_EVENT_MAX_AGE_SECONDS } from "../src/lib/whatsapp-capi.mjs";
 
 const WA_CAPI_TABLE = "whatsapp_capi_events";
@@ -47,9 +47,10 @@ export async function sendWhatsAppCapiEvents(db, { execute = false, limit = 50, 
     // When the rating cannot be read the event waits for the next run instead of being sent blind.
     if (row.event_name === "QualifiedLead" && row.lead_id) {
       let rated = null; let unread = false;
-      try { const read = await db.from("leads").select("quality").eq("id", row.lead_id).maybeSingle(); if (read?.error) unread = true; else rated = read?.data?.quality ?? null; } catch { unread = true; }
+      try { const read = await db.from("leads").select("quality, stage").eq("id", row.lead_id).maybeSingle(); if (read?.error) unread = true; else rated = read?.data ?? null; } catch { unread = true; }
       if (unread) { summary.busy++; continue; }
-      if (typeof rated === "string" && SALES_INVALID_QUALITY.includes(rated.trim().toLowerCase())) { summary.skipped_rated_bad++; continue; }
+      // the same reading of "sales said invalid" as for LeadSubmitted (rating, or the stage marked fake while unrated)
+      if (salesFeedbackVerdict({ lead: { quality: rated?.quality, stage: rated?.stage } }).verdict === "invalid") { summary.skipped_rated_bad++; continue; }
     }
     // Sam 12-22 ("leads serve sales"): for LeadSubmitted the sales feedback is read first. Valid -> send once, whatever the customer
     // wrote. Invalid -> not sent. No feedback yet (default / empty values) -> the customer's own words decide (stage answer + place,
@@ -92,7 +93,9 @@ export async function sendWhatsAppCapiEvents(db, { execute = false, limit = 50, 
           nowMs: clock(), qualification: decision });
       } catch { action = "hold"; reason = "none"; }
       // A pending row, or one whose earlier send failed, is parked (back to pending, so it raises no alert); a row being sent just waits.
-      if (action === "hold" || (action === "skip" && row.status !== "pending" && row.status !== "failed")) {
+      // A row left in "sending" by a run that stopped is parked too once its lease is over.
+      const stale = row.status === "sending" && !(Date.parse(row.lease_until || "") > clock());
+      if (action === "hold" || (action === "skip" && row.status !== "pending" && row.status !== "failed" && !stale)) {
         summary.held_unqualified++; if (reason === "sales_invalid") summary.held_sales_invalid++;
         continue;
       }

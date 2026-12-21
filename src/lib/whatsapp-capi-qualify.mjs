@@ -86,7 +86,9 @@ const REFUSAL = [
 ];
 // Looking for work: the whole conversation is not a customer.
 const JOB_SEEKER = [
-  /\b(?:cv|c\.v\.?|resume|résumé|curriculum\s+vitae|vacanc(?:y|ies)|hiring|recruit\w*|internship|job\s+(?:opening|opportunit\w+|application)|apply(?:ing)?\s+for|looking\s+for\s+(?:a\s+|any\s+)?(?:job|work|position)|job\s+seeker|any\s+jobs?)\b/i,
+  // "resume" alone is also a verb ("we will resume construction"): it counts only next to my / attached / sending.
+  /\b(?:my|attached|attaching|sending|sent|share|find)\s+(?:my\s+|the\s+)?resume\b|\bresume\s+(?:attached|is\s+attached|for\s+your)\b/i,
+  /\b(?:cv|c\.v\.?|résumé|curriculum\s+vitae|vacanc(?:y|ies)|hiring|recruit\w*|internship|job\s+(?:opening|opportunit\w+|application)|apply(?:ing)?\s+for|looking\s+for\s+(?:a\s+|any\s+)?(?:job|work|position)|job\s+seeker|any\s+jobs?)\b/i,
   /وظيف(?:ة|ه)|وظائف|سيرت?ي?\s*(?:ال)?ذاتي(?:ة|ه)|(?:ال)?سيرة\s*(?:ال)?ذاتية|توظيف|شاغر|ابحث\s+عن\s+(?:عمل|شغل)|أبحث\s+عن\s+(?:عمل|شغل)/,
 ];
 // Only asks the price / asks something: an answer to "which community?" is not a question.
@@ -114,12 +116,20 @@ const EVERYDAY = new Set((
   "صباح مساء الخير النور ورحمه وبركاته حياك حياكم ان شاء باذن جزاك خير صوره صور ملف"
 ).split(/\s+/).map((w) => normalizePlaceText(w)).filter(Boolean));
 
-const sentences = (typed) => String(typed).split(/[.!?؟\n,;،؛]+/).map((part) => part.trim()).filter(Boolean);
+// Sentence ends, commas, line breaks and a contrast word ("... but please send a quotation") start a new part.
+const PART_BREAK = /([.!?؟\n,;،؛]+|\s+(?:but|however|though|instead|لكن|ولكن|بس)\s+)/i;
 const declines = (part) => REFUSAL.some((re) => re.test(part));
-/** The typed text without the sentences that decline. */
+/** The typed text without the parts that decline. Text without any refusal comes back unchanged (spacing between messages matters to the need rule). */
 export function withoutRefusals(typed) {
   if (typeof typed !== "string") return "";
-  return sentences(typed).filter((part) => !declines(part)).join(" , ");
+  if (!declines(typed)) return typed;
+  const pieces = typed.split(PART_BREAK); // text, separator, text, separator ...
+  let out = "";
+  for (let i = 0; i < pieces.length; i += 2) {
+    if (pieces[i].trim() && !declines(pieces[i])) out += pieces[i];
+    out += /\n/.test(pieces[i + 1] ?? "") ? " \n " : " ";
+  }
+  return out.replace(/[ \t]+/g, " ").trim();
 }
 /** True when the customer is looking for a job, not for a project. */
 export function isJobSeekerText(typed) {

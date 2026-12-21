@@ -1,28 +1,28 @@
 {
   "schema_version": 1,
-  "policy_version": "2026-11-03.1",
+  "policy_version": "2026-12-21.1",
   "exceptions": [
     {
       "id": "github-hosted-ubuntu-24-04-v1",
-      "version": 3,
+      "version": 4,
       "kind": "github-hosted-runner",
       "subject": "ubuntu-24.04",
       "risk_reason": "GitHub-hosted runner images are not exposed as digest-addressable artifacts; the fixed OS label still receives image updates.",
-      "mitigation": "The OS family is fixed, every external action and OCI image is digest-bound, Node is exact, and release jobs fail closed on their required tool versions. Re-reviewed on 2026-11-03: the last green main CI (run 40453614341, 2026-10-27) still ran image 20261012.334.1; the current official immutable inventory 20261026.354.1 (OS 24.04.5 LTS, kernel 7.0.0-1017-azure) still ships PostgreSQL client 16.15, which the replay job's exact psql gate accepts. Renewal only (42 days, inside the 45-day cap); the underlying condition, a mutable hosted-runner label, is unchanged; see docs/ci-runner-review-20261103.md.",
+      "mitigation": "The OS family is fixed, every external action and OCI image is digest-bound, Node is exact, and release jobs fail closed on their required tool versions. Re-reviewed on 2026-12-21: CI run 50890971261 (2026-12-21) ran image 20261129.29.1, the same version as the official immutable inventory named in audit_ref (OS 24.04.5 LTS, kernel 7.0.0-1020-azure, PostgreSQL 16.16); the replay job's exact psql gate and every other job except this expired record passed on it. Renewal only (42 days, inside the 45-day cap); the underlying condition, a mutable hosted-runner label, is unchanged; see docs/ci-runner-review-20261221.md.",
       "owner": "release-engineering",
-      "expires": "2026-12-15",
-      "audit_ref": "https://github.com/actions/runner-images/blob/799bcd0daf03c14c460e2662bcc9ca94a4a8aaa8/images/ubuntu/Ubuntu2404-Readme.md"
+      "expires": "2027-02-01",
+      "audit_ref": "https://github.com/actions/runner-images/blob/869a8c5bac4db14fb1aa56a3a3aa28db5b23e253/images/ubuntu/Ubuntu2404-Readme.md"
     },
     {
       "id": "github-hosted-windows-2025-v1",
-      "version": 3,
+      "version": 4,
       "kind": "github-hosted-runner",
       "subject": "windows-2025",
       "risk_reason": "GitHub-hosted runner images are not exposed as digest-addressable artifacts; the fixed Windows Server label still receives image updates.",
-      "mitigation": "The OS family is fixed, checkout and Node setup are commit-pinned, Node is exact, and this job has no remote package installation. Re-reviewed on 2026-11-03: the last green main CI (run 40453614341, 2026-10-27) ran image 20261021.278.1 and the current official immutable inventory reports the same version (OS 10.0.26100 Build 33650). Renewal only (42 days, inside the 45-day cap); the underlying condition, a mutable hosted-runner label, is unchanged; see docs/ci-runner-review-20261103.md.",
+      "mitigation": "The OS family is fixed, checkout and Node setup are commit-pinned, Node is exact, and this job has no remote package installation. Re-reviewed on 2026-12-21: CI run 50890971261 (2026-12-21) ran image 20261213.340.1, the same version as the official immutable inventory named in audit_ref (OS 10.0.26100 Build 34034), and the Windows job passed on it. Renewal only (42 days, inside the 45-day cap); the underlying condition, a mutable hosted-runner label, is unchanged; see docs/ci-runner-review-20261221.md.",
       "owner": "release-engineering",
-      "expires": "2026-12-15",
-      "audit_ref": "https://github.com/actions/runner-images/blob/1c4d727f58d448da7f0e975c5fdb16e0459e1d3c/images/windows/Windows2025-VS2026-Readme.md"
+      "expires": "2027-02-01",
+      "audit_ref": "https://github.com/actions/runner-images/blob/e0e698c0069024388ecf0f892e63270d337dc4ca/images/windows/Windows2025-VS2026-Readme.md"
     }
   ]
 }

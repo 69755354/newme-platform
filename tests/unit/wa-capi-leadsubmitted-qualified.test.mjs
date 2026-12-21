@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { evaluateLeadQualification, hasExplicitProjectNeed, isPlaceText, planQualifiedSend, stripPrefill } from "../../src/lib/whatsapp-capi-qualify.mjs";
+import { decideLeadSubmitted, evaluateLeadQualification, hasExplicitProjectNeed, isPlaceText, planQualifiedSend, salesFeedbackVerdict, stripPrefill } from "../../src/lib/whatsapp-capi-qualify.mjs";
 import { messageBody, messageBodyKind } from "../../src/lib/whatsapp-ctwa.mjs";
 import { sendWhatsAppCapiEvents } from "../../scripts/whatsapp-capi-send.mjs";
 
@@ -34,21 +34,27 @@ test("typed text without any stage answer and without a project need does not qu
   assert.equal(q([first, text("smart home")]).qualified, false);
   assert.equal(q([first, text("I need wireless switches, Zigbee")]).qualified, false);
 });
-test("an image or a document qualifies only together with a stage answer or project text", () => {
-  // corrected 12-22: the old assertion took any attachment for drawings (an unrelated photo, a CV)
+test("an image or a document never qualifies by itself, with a stage answer or with project words", () => {
+  // corrected 12-22 (first review): the old assertion took any attachment for drawings (an unrelated photo, a CV).
+  // corrected 12-22 (second review): "attachment + stage answer" and "attachment + project words" were asserted as qualified (reason
+  // "media"). Only the type of an attachment is stored, so a floor plan cannot be told from an unrelated photo: an attachment
+  // never counts. Sam 12-22: such a conversation waits for words that qualify or for sales to say the lead is valid (tests further down).
   const image = { direction: "inbound", message_type: "image", body: null };
   const file = { direction: "inbound", message_type: "document", body: null };
   assert.equal(q([first, image]).qualified, false);
   assert.equal(q([first, file]).qualified, false);
   assert.equal(q([first, image, text("Thank you")]).qualified, false);
-  assert.equal(q([first, stage(), image]).reason, "media");
-  assert.equal(q([first, file, stage()]).reason, "media");
-  assert.equal(q([first, file, text("this is the floor plan")]).reason, "media");
-  assert.equal(q([first, image, text("my villa")]).reason, "media");
-  assert.equal(q([first, image, text("مخطط الفيلا")]).reason, "media");
+  assert.equal(q([first, stage(), image]).qualified, false);
+  assert.equal(q([first, file, stage()]).qualified, false);
+  assert.equal(q([first, file, text("this is the floor plan")]).qualified, false);
+  assert.equal(q([first, image, text("my villa")]).qualified, false);
+  assert.equal(q([first, image, text("مخطط الفيلا")]).qualified, false);
   assert.equal(q([first, { direction: "outbound", message_type: "image", body: null }, stage()]).qualified, false);
+  // the words still qualify by themselves when they meet rule 1 or rule 3, with or without the attachment
+  assert.equal(q([first, stage(), image, text("JVC")]).reason, "stage_and_text");
+  assert.equal(q([first, image, text("Please quote full villa KNX")]).reason, "project_need");
 });
-test("the sales rating is not part of this gate", () => {
+test("the judgement of the customer's words takes no rating; sales feedback is a separate, earlier step (salesFeedbackVerdict)", () => {
   assert.equal(evaluateLeadQualification({ messages: [first], rating: "good" }).qualified, false);
   assert.equal(evaluateLeadQualification({ messages: [first], rating: "normal" }).qualified, false);
 });
@@ -152,9 +158,9 @@ test("Meta's form hand-off message is not hand-typed: no stage, no place, no pro
 const NOW = Date.parse("2026-12-30T12:00:00Z");
 const MIN = 60_000;
 const CLID = "AfcT3sTcLiCkId_abc-123XYZ";
-function memoryDb({ events, messages = [], failMessages = false }) {
-  const tables = { whatsapp_capi_events: events, whatsapp_conversations: [{ id: "c1", lead_id: "l1", waba_id: "987654321" }], whatsapp_message_events: messages, leads: [{ id: "l1", quality: null, phone: null }] };
-  const updates = [];
+function memoryDb({ events, messages = [], notes = [], failMessages = false, failNotes = false, failLeads = false }) {
+  const tables = { whatsapp_capi_events: events, whatsapp_conversations: [{ id: "c1", lead_id: "l1", waba_id: "987654321" }], whatsapp_message_events: messages, follow_up_logs: notes, leads: [{ id: "l1", quality: "pending", stage: "new", final_status: null, quotation_value: null, phone: null }] };
+  const updates = []; const reads = [];
   const from = (table) => {
     const filters = []; let patch = null; let max = Infinity; let sort = null;
     const rows = () => {
@@ -164,6 +170,9 @@ function memoryDb({ events, messages = [], failMessages = false }) {
     };
     const run = () => {
       if (table === "whatsapp_message_events" && failMessages) return { data: null, error: { message: "down" } };
+      if (table === "follow_up_logs" && failNotes) return { data: null, error: { message: "down" } };
+      if (table === "leads" && failLeads && !patch) return { data: null, error: { message: "down" } };
+      if (!patch) reads.push(table);
       const hit = rows();
       if (patch) { for (const r of hit) Object.assign(r, patch); updates.push({ table, patch, ids: hit.map((r) => r.id) }); }
       return { data: hit.map((r) => ({ ...r })), error: null };
@@ -172,6 +181,8 @@ function memoryDb({ events, messages = [], failMessages = false }) {
       select: () => q2, update: (p) => { patch = p; return q2; },
       eq: (c, v) => { filters.push((r) => r[c] === v); return q2; },
       in: (c, v) => { filters.push((r) => v.includes(r[c])); return q2; },
+      // PostgreSQL ILIKE: % any run, _ any one character, case-insensitive
+      ilike: (c, v) => { const re = new RegExp(`^${v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/%/g, "[\\s\\S]*").replace(/_/g, "[\\s\\S]")}$`, "i"); filters.push((r) => typeof r[c] === "string" && re.test(r[c])); return q2; },
       lt: (c, v) => { filters.push((r) => r[c] < v); return q2; },
       gte: (c, v) => { filters.push((r) => r[c] >= v); return q2; },
       order: (c, o = {}) => { sort = { c, asc: o.ascending !== false }; return q2; },
@@ -181,7 +192,7 @@ function memoryDb({ events, messages = [], failMessages = false }) {
     };
     return q2;
   };
-  return { from, updates, tables };
+  return { from, updates, reads, tables };
 }
 const ev = (over = {}) => ({ id: "e1", lead_id: "l1", waba_id: "987654321", ctwa_clid: CLID, event_name: "LeadSubmitted",
   event_time: NOW / 1000 - 60, value: null, currency: null, status: "pending", attempts: 0, lease_id: null, lease_until: null,
@@ -194,7 +205,12 @@ function scenario(initial = [msg(NOW - 60_000, "text", NEW_PREFILL)]) {
   const sent = [];
   const run = (at) => sendWhatsAppCapiEvents(db, { execute: true, send: async (p) => { sent.push(p); }, clock: () => at });
   const say = (at, type, body) => db.tables.whatsapp_message_events.push(msg(at, type, body));
-  return { db, sent, run, say, event: () => db.tables.whatsapp_capi_events[0] };
+  // Sales feedback as it reaches the OS row: the rating (OS page or the sheets' "Lead quality" dropdown through the drive sync), a stage, a quotation amount.
+  const sales = (fields) => Object.assign(db.tables.leads[0], fields);
+  // A QualifiedLead event for the same lead (queued only from sales actions); already delivered, so it is not itself in the send queue.
+  const qualifiedEvent = () => db.tables.whatsapp_capi_events.push(ev({ id: `q${++seq}`, event_name: "QualifiedLead", status: "delivered", attempts: 1 }));
+  const submitted = () => sent.filter((p) => p.data[0].event_name === "LeadSubmitted").length;
+  return { db, sent, run, say, sales, qualifiedEvent, submitted, event: () => db.tables.whatsapp_capi_events[0] };
 }
 
 test("scenario 1: only the pre-filled sentence -> sent 0 times, event stays pending", async () => {
@@ -234,34 +250,42 @@ test("scenario 4a: the customer states a concrete project need -> sent once", as
   await s.run(NOW + 10 * MIN);
   assert.equal(s.sent.length, 1);
 });
-test("scenario 4b: the customer answers the stage and sends a drawing (image or file) -> sent once; the attachment alone is held", async () => {
+test("scenario 4b: the customer sends a drawing (image or file) -> held; sales say the lead is valid -> sent once", async () => {
+  // corrected 12-22 (second review): a stage answer after the attachment no longer releases the event (it says nothing about what the
+  // attachment is). Sam 12-22: sales feedback comes first - the rating written by sales (here Qualified -> good) releases it.
   for (const type of ["image", "document"]) {
     const s = scenario();
     assert.equal((await s.run(NOW)).held_unqualified, 1);
     s.say(NOW + MIN, type);
-    assert.equal((await s.run(NOW + 2 * MIN)).held_unqualified, 1); // corrected 12-22: an attachment alone is not a drawing
-    assert.equal(s.sent.length, 0, type);
+    assert.equal((await s.run(NOW + 2 * MIN)).held_unqualified, 1);
     s.say(NOW + 3 * MIN, "interactive", "Design stage [stage_design]");
-    assert.equal((await s.run(NOW + 5 * MIN)).delivered, 1);
-    await s.run(NOW + 10 * MIN);
+    assert.equal((await s.run(NOW + 5 * MIN)).held_unqualified, 1);
+    assert.equal(s.sent.length, 0, type);
+    s.sales({ quality: "good" });
+    const summary = await s.run(NOW + 10 * MIN);
+    assert.equal(summary.delivered, 1); assert.equal(summary.sales_valid, 1);
+    await s.run(NOW + 15 * MIN);
     assert.equal(s.sent.length, 1, type);
   }
 });
-test("scenario 5: after it was sent, more chat and more drawings never send it again", async () => {
+test("scenario 5: after it was sent, more chat, more drawings and more sales feedback never send it again", async () => {
   const s = scenario();
   s.say(NOW + MIN, "interactive", "Renovation [stage_renovation]");
   s.say(NOW + MIN + 1, "document");
+  // corrected 12-22 (second review): stage + file no longer sends it; Sam 12-22: the sales feedback does
+  assert.equal((await s.run(NOW + 3 * MIN)).held_unqualified, 1);
+  s.sales({ quality: "normal" });
   assert.equal((await s.run(NOW + 5 * MIN)).delivered, 1);
   s.say(NOW + 6 * MIN, "text", "Here is the villa floor plan, full KNX please quote");
   s.say(NOW + 7 * MIN, "document"); s.say(NOW + 8 * MIN, "image");
   s.say(NOW + 9 * MIN, "interactive", "Design stage [stage_design]");
+  s.sales({ quality: "good", stage: "quotation_submitted", quotation_value: 42000 }); // more feedback changes nothing
   for (const at of [NOW + 10 * MIN, NOW + 15 * MIN, NOW + 86400_000]) {
     const summary = await s.run(at);
     assert.equal(summary.delivered, 0); assert.equal(summary.examined, 0);
   }
   assert.equal(s.sent.length, 1); assert.equal(s.event().status, "delivered"); assert.equal(s.event().attempts, 1);
 });
-
 test("sender: still unqualified after 7 days is parked once (skipped_unqualified), never sent, and raises no alert counter", async () => {
   const s = scenario();
   assert.equal((await s.run(NOW + 6 * 86400_000)).held_unqualified, 1);
@@ -280,7 +304,10 @@ test("sender: qualifying on day 6 is still sent", async () => {
   await s.run(NOW + 5 * 86400_000);
   s.say(NOW + 6 * 86400_000 - MIN, "interactive", "Moved in [stage_moved_in]");
   s.say(NOW + 6 * 86400_000, "image");
-  assert.equal((await s.run(NOW + 6 * 86400_000 + MIN)).delivered, 1);
+  // corrected 12-22 (second review): stage + image used to be enough; now the typed place is what qualifies on day 6
+  assert.equal((await s.run(NOW + 6 * 86400_000 + MIN)).held_unqualified, 1);
+  s.say(NOW + 6 * 86400_000 + 2 * MIN, "text", "Al Furjan");
+  assert.equal((await s.run(NOW + 6 * 86400_000 + 3 * MIN)).delivered, 1);
 });
 test("sender: a failed message read holds the event, even past 7 days (no send, no parking)", async () => {
   const db = memoryDb({ events: [ev()], messages: [msg(NOW, "image")], failMessages: true });
@@ -288,11 +315,14 @@ test("sender: a failed message read holds the event, even past 7 days (no send, 
   const summary = await sendWhatsAppCapiEvents(db, { execute: true, send: async (p) => { sent.push(p); }, clock: () => NOW + 9 * 86400_000 });
   assert.equal(summary.held_unqualified, 1); assert.equal(sent.length, 0); assert.equal(db.updates.length, 0);
 });
-test("sender: a sales rating alone does not release LeadSubmitted", async () => {
+test("sender: a sales rating alone releases LeadSubmitted; the default rating does not", async () => {
+  // changed by Sam 12-22 ("leads serve sales"): this used to assert that the rating good did NOT release the event.
   const s = scenario();
-  s.db.tables.leads[0].quality = "good";
-  assert.equal((await s.run(NOW + 5 * MIN)).held_unqualified, 1);
+  assert.equal((await s.run(NOW + 5 * MIN)).held_unqualified, 1); // quality 'pending' = default = no feedback yet
   assert.equal(s.sent.length, 0);
+  s.sales({ quality: "good" });
+  assert.equal((await s.run(NOW + 10 * MIN)).delivered, 1);
+  assert.equal(s.sent.length, 1);
 });
 test("sender: dry run never writes", async () => {
   const db = memoryDb({ events: [ev({ created_at: new Date(NOW - 8 * 86400_000).toISOString() })], messages: [msg(NOW, "text", NEW_PREFILL)] });
@@ -301,10 +331,17 @@ test("sender: dry run never writes", async () => {
 });
 test("sender: QualifiedLead and Purchase behave as before even with an empty conversation, and held events do not use up the batch", async () => {
   const sent = [];
-  const db = memoryDb({ events: [ev(), ev({ id: "e2", event_name: "QualifiedLead" }), ev({ id: "e3", event_name: "Purchase", value: "100", currency: "AED" })], messages: [] });
+  // Sam 12-22: a QualifiedLead event for the SAME lead now releases its LeadSubmitted (sales feedback first), so the other events here
+  // belong to another lead; the same-lead case is asserted right below.
+  const db = memoryDb({ events: [ev(), ev({ id: "e2", lead_id: "l2", event_name: "QualifiedLead" }), ev({ id: "e3", lead_id: "l2", event_name: "Purchase", value: "100", currency: "AED" })], messages: [] });
   const s = await sendWhatsAppCapiEvents(db, { execute: true, limit: 2, send: async (p) => { sent.push(p); }, clock: () => NOW });
   assert.equal(s.delivered, 2); assert.equal(s.held_unqualified, 1);
   assert.deepEqual(sent.map((p) => p.data[0].event_name).sort(), ["Purchase", "QualifiedLead"]);
+  const same = memoryDb({ events: [ev(), ev({ id: "e2", event_name: "QualifiedLead" })], messages: [] });
+  const both = [];
+  const r = await sendWhatsAppCapiEvents(same, { execute: true, send: async (p) => { both.push(p); }, clock: () => NOW });
+  assert.equal(r.delivered, 2); assert.equal(r.sales_valid, 1); assert.equal(r.held_unqualified, 0);
+  assert.deepEqual(both.map((p) => p.data[0].event_name).sort(), ["LeadSubmitted", "QualifiedLead"]);
 });
 
 // ---- 12-22 review: counter-examples. Each scenario is one conversation run through the sender several times. ----
@@ -314,9 +351,14 @@ async function sentCount(steps) {
   const s = scenario();
   let at = NOW;
   await s.run(at);
-  for (const [type, body] of steps) { at += 6 * MIN; s.say(at, type, body); at += MIN; await s.run(at); }
+  // ["sales", fields] is sales feedback reaching the OS row; ["qualified_event"] a QualifiedLead event; everything else a customer message.
+  for (const [type, body] of steps) {
+    at += 6 * MIN;
+    if (type === "sales") s.sales(body); else if (type === "qualified_event") s.qualifiedEvent(); else s.say(at, type, body);
+    at += MIN; await s.run(at);
+  }
   for (const later of [at + 5 * MIN, at + 86400_000]) await s.run(later);
-  return s.sent.length;
+  return s.submitted();
 }
 test("review scenarios 1-8: the eight cases the live version f23d330d got wrong", async () => {
   // a short place name after the stage answer -> exactly once
@@ -387,15 +429,23 @@ test("review follow-up: resume as a verb, an affirmative request after a decline
   assert.equal(q([text(NEW_PREFILL), text("Can you arrange a site"), text("visit")]).reason, "project_need");
 });
 
-// ---- the second reviewer's 16 conversations (12-22 02:10), each run through the sender ----
-test("the reviewer's 16 conversations", async () => {
-  const PLAN = ["image", null];
+// ---- the second reviewer's 16 conversations (12-22 02:10), each run through the sender. The inputs are the reviewer's own, unchanged.
+// Reviewer's wording of each row (customer sends -> times LeadSubmitted must go out):
+//  1 只发广告预填句（Ref IB） 0 | 2 只选 Under construction 0 | 3 选施工阶段，6分钟后补 Dubai Hills Estate 1
+//  4 My new villa needs whole-villa wired KNX. Please quote. 1 | 5 发真实别墅平面图，重复发送，再说 Thank you 1
+//  6 选施工阶段后发 JVC 1 | 7 选施工阶段后发 Mirdif 1 | 8 选施工阶段后发 دبي 1 | 9 选施工阶段后发 Thank you 0
+//  10 选施工阶段后发 How much? 0 | 11 No quote needed, thank you. 0 | 12 只发与工程无关的照片 0 | 13 只发求职简历 CV.pdf 0
+//  14 只发 JVC 0 | 15 只发 Mirdif 0 | 16 只发 دبي 0
+const PLAN = ["image", null];     // a floor plan arrives as an image: only the type is stored
+const VALID = ["sales", { quality: "good" }];       // sales chose "Qualified" in their sheet (synced to leads.quality good)
+const INVALID = ["sales", { quality: "poor" }];     // sales chose "Not fit"
+test("the reviewer's 16 conversations (inputs unchanged)", async () => {
   const cases = [
-    [1, [], 0],                                                                          // only the pre-filled sentence (Ref IB)
-    [2, [STAGE], 0],                                                                     // only "Under construction"
+    [1, [], 0],
+    [2, [STAGE], 0],
     [3, [STAGE, ["text", "Dubai Hills Estate"]], 1],                                     // the place 6 minutes (one sender run) later
     [4, [["text", "My new villa needs whole-villa wired KNX. Please quote."]], 1],
-    [5, [["text", "Here is the floor plan of my villa"], PLAN, PLAN, ["text", "Thank you"]], 1], // a real plan (said so), sent twice, then thanks
+    // 5 is asserted in its own test below: the plan, the plan again, "Thank you" - nothing added to what the customer sends.
     [6, [STAGE, ["text", "JVC"]], 1],
     [7, [STAGE, ["text", "Mirdif"]], 1],
     [8, [STAGE, ["text", "دبي"]], 1],
@@ -403,18 +453,173 @@ test("the reviewer's 16 conversations", async () => {
     [10, [STAGE, ["text", "How much?"]], 0],
     [11, [["text", "No quote needed, thank you."]], 0],
     [12, [["image", null]], 0],                                                          // a photo, nothing else
-    [13, [["document", null]], 0],                                                       // a CV file, nothing else (file names are not stored)
+    [13, [["document", null]], 0],                                                       // CV.pdf, nothing else (file names are not stored)
     [14, [["text", "JVC"]], 0],
     [15, [["text", "Mirdif"]], 0],
     [16, [["text", "دبي"]], 0],
   ];
   for (const [n, steps, want] of cases) assert.equal(await sentCount(steps), want, `conversation ${n}`);
-  // 5 with the stage answer instead of words, and 13 with the customer naming the file
-  assert.equal(await sentCount([STAGE, PLAN, PLAN, ["text", "Thank you"]]), 1);
-  assert.equal(await sentCount([["document", null], ["text", "CV.pdf"]]), 0);
-  assert.equal(await sentCount([["image", null], ["image", null], ["text", "Thank you"]]), 0); // photos and thanks only: held, not sent
 });
-
+test("reviewer's conversation 5 and 'only the floor plan, sent twice': 0 while sales have not said anything, exactly 1 once sales say valid, still 1 after repeats", async () => {
+  // 12-22: PR #636 had added the sentence "Here is the floor plan of my villa" to this conversation. That changed the reviewer's test and is
+  // taken back: the customer sends only the plan, the plan again, and "Thank you". The program stores only that an image arrived, so it
+  // cannot know it is a plan (conversation 12, an unrelated photo, looks the same). Sam 12-22 (sales feedback first): 0 until sales say
+  // the lead is valid, exactly 1 after, never a second one.
+  const s = scenario();
+  let at = NOW;
+  await s.run(at);
+  for (const [type, body] of [PLAN, PLAN, ["text", "Thank you"]]) { at += 6 * MIN; s.say(at, type, body); at += MIN; await s.run(at); }
+  for (const later of [at + 5 * MIN, at + 86400_000]) assert.equal((await s.run(later)).held_unqualified, 1);
+  assert.equal(s.sent.length, 0, "before sales feedback");
+  assert.equal(s.event().status, "pending"); assert.equal(s.event().attempts, 0);
+  at += 86400_000 + 30 * MIN;
+  s.sales({ quality: "good" });
+  const released = await s.run(at + MIN);
+  assert.equal(released.delivered, 1); assert.equal(released.sales_valid, 1);
+  assert.equal(s.sent.length, 1, "after sales said valid"); assert.equal(s.sent[0].data[0].event_name, "LeadSubmitted");
+  // the customer sends the plan again and says thanks again: still one
+  for (const [type, body] of [PLAN, ["text", "Thank you"], PLAN]) { at += 6 * MIN; s.say(at, type, body); at += MIN; await s.run(at); }
+  await s.run(at + 86400_000);
+  assert.equal(s.sent.length, 1, "after repeats"); assert.equal(s.event().status, "delivered"); assert.equal(s.event().attempts, 1);
+  // the same through the step helper
+  assert.equal(await sentCount([PLAN, PLAN]), 0);
+  assert.equal(await sentCount([PLAN, PLAN, ["text", "Thank you"]]), 0);
+  assert.equal(await sentCount([PLAN, PLAN, VALID]), 1);
+  assert.equal(await sentCount([PLAN, PLAN, ["text", "Thank you"], VALID, PLAN, PLAN, ["text", "Thank you"]]), 1);
+});
+test("the reviewer's 3 added counter-examples (02:21): after the stage answer an unrelated photo, a CV, a request for the company profile -> 0", async () => {
+  assert.equal(await sentCount([STAGE, ["image", null]]), 0);      // 选施工阶段后发无关照片
+  assert.equal(await sentCount([STAGE, ["document", null]]), 0);   // 选施工阶段后发简历
+  // 选施工阶段后要求公司介绍 (the reviewer gave no exact sentence; several wordings, English and Arabic)
+  for (const body of ["Please send me your company profile", "Company profile please", "Can you introduce your company?", "Send me the company introduction", "I want to know about your company",
+    "Tell me more about NewMe", "share your portfolio and website", "أرسل لي ملف الشركة", "نبذة عن الشركة", "ممكن بروفايل الشركة"]) {
+    assert.equal(await sentCount([STAGE, ["text", body]]), 0, body);
+    assert.equal(isPlaceText(body), false, body);
+  }
+  // with the attachment as well, and in the other order
+  assert.equal(await sentCount([STAGE, ["text", "Please send me your company profile"], ["document", null]]), 0);
+  assert.equal(await sentCount([["image", null], STAGE]), 0);
+  assert.equal(await sentCount([STAGE, ["image", null], ["image", null], ["text", "Thank you"]]), 0);
+  assert.equal(await sentCount([["document", null], ["text", "CV.pdf"]]), 0);
+  // a place after the request still qualifies through the words (rule 1), not through the attachment
+  assert.equal(await sentCount([STAGE, ["text", "Please send me your company profile"], ["text", "JVC"]]), 1);
+});
+// ---- Sam 12-22: sales feedback first ----
+test("sales first: only the pre-filled sentence, sales say valid -> exactly 1", async () => {
+  for (const fields of [{ quality: "good" }, { quality: "normal" }, { quality: "valid" }, { quality: " Good " }]) assert.equal(await sentCount([["sales", fields]]), 1, JSON.stringify(fields));
+  // the softer signs, while the rating is still the default
+  for (const fields of [{ quotation_value: 42094 }, { quotation_value: "25500.00" }, { stage: "requirement_confirmed" }, { stage: "quotation_submitted" }, { stage: "won" }, { final_status: "won" }]) {
+    assert.equal(await sentCount([["sales", fields]]), 1, JSON.stringify(fields));
+  }
+  assert.equal(await sentCount([["qualified_event"]]), 1); // e.g. the daily read of the Lead Register found "site visit done, drawings shared"
+  // even a conversation the words would never pass: a job seeker's wording, a refusal, an unrelated photo
+  assert.equal(await sentCount([["text", "I am looking for a job"], VALID]), 1);
+  assert.equal(await sentCount([["text", "No quote needed, thank you."], VALID]), 1);
+  assert.equal(await sentCount([["image", null], VALID]), 1);
+});
+test("sales first: stage + place written, but sales said invalid before it was sent -> 0", async () => {
+  for (const quality of ["poor", "fake", "job_seeker", "duplicate"]) {
+    assert.equal(await sentCount([["sales", { quality }], STAGE, ["text", "JVC"]]), 0, quality);
+    assert.equal(await sentCount([["sales", { quality }], ["text", "My new villa needs whole-villa wired KNX. Please quote."]]), 0, quality);
+  }
+  // the counters say why it is held, and after 7 days it is parked with the reason in the attempts number (6)
+  const s = scenario();
+  s.sales({ quality: "poor" });
+  s.say(NOW + MIN, "interactive", STAGE[1]); s.say(NOW + 2 * MIN, "text", "Dubai Hills Estate");
+  const held = await s.run(NOW + 5 * MIN);
+  assert.equal(held.held_unqualified, 1); assert.equal(held.held_sales_invalid, 1); assert.equal(s.event().attempts, 0);
+  const parked = await s.run(NOW + 7 * 86400_000 + MIN);
+  assert.equal(parked.skipped_unqualified, 1); assert.equal(parked.skipped_sales_invalid, 1);
+  assert.equal(s.event().status, "pending"); assert.equal(s.event().attempts, 6);
+  const after = await s.run(NOW + 8 * 86400_000);
+  assert.equal(after.exhausted, 0); assert.equal(after.held_unqualified, 0); assert.equal(s.sent.length, 0);
+});
+test("sales first: sent first, sales say invalid afterwards -> still exactly 1, nothing repeated, nothing taken back", async () => {
+  assert.equal(await sentCount([STAGE, ["text", "JVC"], INVALID]), 1);
+  assert.equal(await sentCount([VALID, INVALID, VALID]), 1);
+  const s = scenario();
+  s.say(NOW + MIN, "interactive", STAGE[1]); s.say(NOW + 2 * MIN, "text", "JVC");
+  assert.equal((await s.run(NOW + 5 * MIN)).delivered, 1);
+  s.sales({ quality: "fake" });
+  for (const at of [NOW + 10 * MIN, NOW + 86400_000, NOW + 8 * 86400_000]) { const r = await s.run(at); assert.equal(r.examined, 0); assert.equal(r.held_sales_invalid, 0); }
+  assert.equal(s.sent.length, 1); assert.equal(s.event().status, "delivered"); assert.equal(s.event().attempts, 1);
+  assert.equal(s.db.updates.filter((u) => u.table === "whatsapp_capi_events").length, 2); // the claim and the receipt, nothing after
+});
+test("sales first: default, empty and system-written values are 'no feedback yet' -> the customer's words decide", async () => {
+  for (const fields of [{ quality: "pending" }, { quality: null }, { quality: "" }, { quality: "Not assessed" }, { quality: "something else" },
+    { stage: "new" }, { stage: "contacted" }, { stage: "no_answered" }, { stage: "lost" }, { final_status: "lost" }, { quotation_value: 0 }, { quotation_value: "0.00" }, { quotation_value: "TBD" }, { quotation_value: null }]) {
+    assert.equal(await sentCount([["sales", fields]]), 0, `prefill only ${JSON.stringify(fields)}`);
+    assert.equal(await sentCount([["sales", fields], PLAN, PLAN, ["text", "Thank you"]]), 0, `plan ${JSON.stringify(fields)}`);
+    assert.equal(await sentCount([["sales", fields], STAGE, ["text", "JVC"]]), 1, `stage+place ${JSON.stringify(fields)}`);
+    assert.equal(salesFeedbackVerdict({ lead: { quality: "pending", stage: "new", final_status: null, quotation_value: null, ...fields } }).verdict, "none", JSON.stringify(fields));
+  }
+  assert.equal(salesFeedbackVerdict().verdict, "none"); assert.equal(salesFeedbackVerdict({ lead: null }).verdict, "none");
+  assert.equal(salesFeedbackVerdict({ lead: {}, hasQualifiedEvent: "yes" }).verdict, "none"); // only a real true counts
+});
+test("sales first: an explicit rating wins over the softer signs; the latest feedback decides while unsent", async () => {
+  assert.deepEqual(salesFeedbackVerdict({ lead: { quality: "poor", quotation_value: 5000, stage: "quotation_submitted" }, hasQualifiedEvent: true }), { verdict: "invalid", reason: "quality_poor" });
+  assert.deepEqual(salesFeedbackVerdict({ lead: { quality: "normal", stage: "fake" } }), { verdict: "valid", reason: "quality_normal" });
+  assert.deepEqual(salesFeedbackVerdict({ lead: { quality: "pending", stage: "fake" }, hasQualifiedEvent: true }), { verdict: "invalid", reason: "stage_fake" });
+  assert.deepEqual(salesFeedbackVerdict({ lead: { quality: "pending", quotation_value: "42094.00" } }), { verdict: "valid", reason: "quotation" });
+  assert.deepEqual(salesFeedbackVerdict({ lead: { quality: "pending", stage: "negotiation" } }), { verdict: "valid", reason: "stage" });
+  assert.deepEqual(salesFeedbackVerdict({ lead: { quality: "pending", stage: "new" }, hasQualifiedEvent: true }), { verdict: "valid", reason: "qualified_event" });
+  assert.deepEqual(decideLeadSubmitted({ sales: { verdict: "invalid" }, qualification: { qualified: true, reason: "project_need" } }), { send: false, reason: "sales_invalid" });
+  assert.deepEqual(decideLeadSubmitted({ sales: { verdict: "valid" }, qualification: { qualified: false, reason: "none" } }), { send: true, reason: "sales_valid" });
+  assert.deepEqual(decideLeadSubmitted({ sales: { verdict: "none" }, qualification: { qualified: true, reason: "stage_and_text" } }), { send: true, reason: "stage_and_text" });
+  assert.deepEqual(decideLeadSubmitted({}), { send: false, reason: "none" });
+  // invalid first, corrected to valid before it was parked -> 1; valid corrected to invalid before the next run -> 0
+  assert.equal(await sentCount([INVALID, VALID]), 1);
+  assert.equal(await sentCount([INVALID, STAGE, ["text", "JVC"], VALID, INVALID]), 1);
+  const s = scenario();
+  s.sales({ quality: "good" }); s.sales({ quality: "poor" });
+  await s.run(NOW + 5 * MIN);
+  assert.equal(s.sent.length, 0);
+});
+test("sales first: the 7-day limit - valid on day 6 is sent; valid on day 8 is not (parked on day 7, and Meta no longer accepts the click time)", async () => {
+  const day6 = scenario();
+  await day6.run(NOW + 86400_000);
+  day6.sales({ quality: "good" });
+  assert.equal((await day6.run(NOW + 6 * 86400_000)).delivered, 1);
+  const day8 = scenario();
+  for (const at of [NOW + 5 * MIN, NOW + 6 * 86400_000]) assert.equal((await day8.run(at)).held_unqualified, 1);
+  const parked = await day8.run(NOW + 7 * 86400_000 + MIN);
+  assert.equal(parked.skipped_unqualified, 1); assert.equal(parked.skipped_sales_invalid, 0); assert.equal(day8.event().attempts, 5);
+  day8.sales({ quality: "good" });
+  const late = await day8.run(NOW + 8 * 86400_000);
+  assert.equal(late.delivered, 0); assert.equal(late.review_required, 0); assert.equal(day8.sent.length, 0);
+});
+test("sender: a failed read of the lead or of the QualifiedLead events holds the event (no send, no parking), even past 7 days", async () => {
+  const db = memoryDb({ events: [ev()], messages: [msg(NOW, "interactive", STAGE[1]), msg(NOW + MIN, "text", "JVC")], failLeads: true });
+  const sent = [];
+  for (const at of [NOW + 5 * MIN, NOW + 9 * 86400_000]) {
+    const held = await sendWhatsAppCapiEvents(db, { execute: true, send: async (p) => { sent.push(p); }, clock: () => at });
+    assert.equal(held.held_unqualified, 1);
+  }
+  assert.equal(sent.length, 0); assert.equal(db.updates.length, 0);
+  // sales said valid: the conversation is not even read; no feedback: it is
+  const valid = scenario(); valid.sales({ quality: "good" });
+  await valid.run(NOW + 5 * MIN);
+  assert.equal(valid.db.reads.includes("whatsapp_message_events"), false); assert.equal(valid.sent.length, 1);
+  const none = scenario();
+  await none.run(NOW + 5 * MIN);
+  assert.equal(none.db.reads.includes("whatsapp_message_events"), true);
+  // a dry run counts the release but writes and sends nothing
+  const dry = scenario(); dry.sales({ quality: "good" });
+  const summary = await sendWhatsAppCapiEvents(dry.db, { execute: false, clock: () => NOW + 5 * MIN });
+  assert.equal(summary.sales_valid, 1); assert.equal(summary.examined, 1); assert.equal(dry.db.updates.length, 0);
+});
+test("an attachment never qualifies without sales feedback, whatever surrounds it; other media types neither", async () => {
+  assert.equal(await sentCount([STAGE, PLAN, ["text", "Thank you"]]), 0);
+  for (const type of ["video", "audio", "sticker", "location"]) assert.equal(await sentCount([[type, null]]), 0, type);
+  // already sent through the words: a later plan and later feedback do not send a second one
+  assert.equal(await sentCount([STAGE, ["text", "JVC"], PLAN, VALID]), 1);
+  // an attachment conversation never rated is parked after 7 days
+  const s = scenario();
+  s.say(NOW + MIN, "interactive", STAGE[1]); s.say(NOW + 2 * MIN, "image");
+  assert.equal((await s.run(NOW + 6 * 86400_000)).held_unqualified, 1);
+  assert.equal((await s.run(NOW + 7 * 86400_000 + MIN)).skipped_unqualified, 1);
+  assert.equal(s.sent.length, 0); assert.equal(s.event().attempts, 5);
+});
 test("review follow-up 2: a refusal that takes back the request before it; resume with words in between", () => {
   for (const body of ["I was interested in a quote but no longer need it", "I need a site visit but not now", "Please send a quotation, actually not needed anymore", "I wanted KNX for my villa but I don't need it anymore"]) {
     assert.equal(hasExplicitProjectNeed(body), false, body);
@@ -428,5 +633,91 @@ test("review follow-up 2: a refusal that takes back the request before it; resum
   for (const body of ["Please see the attached updated resume for my experience in home automation.", "sending you my latest resume, I install KNX in villas", "my updated resume"]) {
     assert.equal(q([text(NEW_PREFILL), text(body), file]).qualified, false, body);
   }
-  assert.equal(q([text(NEW_PREFILL), text("We will resume the villa KNX works, here is the floor plan"), file]).reason, "media");
+  // corrected 12-22 (second review): this asserted reason "media" (words + file). The file no longer counts;
+  // the sentence still qualifies, through its own words (villa + KNX = rule 3), and "resume" as a verb does not make it a job seeker.
+  assert.equal(q([text(NEW_PREFILL), text("We will resume the villa KNX works, here is the floor plan"), file]).reason, "project_need");
+  assert.equal(q([text(NEW_PREFILL), text("We will resume the works, here is the floor plan"), file]).qualified, false);
+  assert.equal(q([text(NEW_PREFILL), stage(), text("We will resume the villa KNX works, here is the floor plan"), file, text("JVC")]).reason, "stage_and_text");
+});
+
+// ---- 12-22 pre-release review: everyday sentences after the stage answer. The old rule "an unknown text of 8+ characters is a place name"
+// let 107 of these 161 through; that rule is gone (a place is a name from the list or a numbered address). ----
+test("after the stage answer, everyday sentences are not a place (independent review's list)", async () => {
+  const no = [
+    "Thank you very much brother", "Appreciate your response", "I will get back to you", "Let me discuss with my wife", "I am busy right now",
+    "Talk to you later", "Waiting for your response", "My husband will decide", "Not decided yet", "Just browsing", "Maybe next year",
+    "We are still thinking", "Give me a call back", "English please", "Arabic please", "Do you speak Hindi", "Who is this",
+    "I got your number from Instagram", "Saw your advertisement", "I saw your ad on Facebook", "Very expensive", "Too expensive for me",
+    "What is included", "Any discount available", "Any offers for Ramadan", "Is it compatible with Alexa", "Assalamu alaikum brother",
+    "Good evening everyone", "Hello anybody there", "Nobody answered me", "Please respond quickly", "Answer me please", "I am a contractor",
+    "I am an electrician", "I am interior designer", "We are a supplier of cables", "I sell marble and tiles", "We offer marketing services",
+    "Looking for partnership", "Business proposal for collaboration", "I am from India", "I live in Saudi Arabia", "My project is in Riyadh Saudi",
+    "Project in Muscat Oman", "Doha Qatar", "Cairo Egypt", "London United Kingdom", "Karachi Pakistan", "Three bedrooms upstairs",
+    "Five bedroom with basement", "Ground plus one", "G+1 villa 5000 sqft", "Lights and curtains only", "Only air conditioning control",
+    "Security cameras", "Speakers and music", "Kitchen and living room", "Bedroom", "Bathroom mirror", "Samsung", "Something else", "Nothing",
+    "Whatever", "Unsubscribe me", "Stop", "Spam", "Wrong chat sorry", "Test test test", "asdfghjkl", "hahahahaha", "😂😂😂😂😂😂😂😂", "........", "👍",
+    "Mohammed Abdullah", "My name is Ahmed Khan", "Ahmed", "This is Fatima speaking", "0501234567", "ahmed.khan@gmail.com",
+    "https://maps.app.goo.gl/abc123", "Next week", "After Ramadan", "January", "In two months", "Handover is next year", "Monday morning",
+    "Tomorrow evening inshallah", "Opening hours", "Working hours today", "Showroom timing", "Do you have showroom in Dubai?", "How much in Dubai",
+    "What is the price in Abu Dhabi", "Send me your company profile, are you based in Dubai?", "Are you the best company in UAE", "I fly Emirates",
+    "Company profile Dubai", "Is your office in Business Bay?", "The views are nice", "Thank you DRAWING_CONFIRMED", "Budget is limited",
+    "Approximately 200k", "Between 50 and 100 thousand", "Yes I am the owner", "Owner", "Tenant", "I am renting", "Landlord approval pending",
+    "Already have Control4", "Using Lutron currently", "Competitor gave better", "Schneider or ABB", "Consultant will contact", "Architect is Ahmed",
+    "Main contractor is Arabtec", "شكرا جزيلا يا اخي", "ان شاء الله بكرة", "بتواصل معكم لاحقا", "انتظر ردكم", "مشغول الحين", "بعدين اكلمك",
+    "خلني افكر", "استشير زوجتي", "غالي جدا", "عندكم خصم", "هل يوجد تقسيط", "انا مقاول", "انا كهربائي", "اسمي محمد عبدالله", "من السعودية",
+    "المشروع في الرياض", "ثلاث غرف نوم", "اضاءة وستائر فقط", "كاميرات مراقبة", "الاسبوع القادم", "بعد رمضان", "تكلم عربي", "مين معي", "شفت اعلانكم",
+    "ما فهمت", "وش تقصد", "يعطيك العافية اخوي", "تسلم يا غالي", "الله يبارك فيك", "لا شي", "مافي شي", "اوقات الدوام", "عندكم معرض في دبي؟",
+    "كم السعر في دبي", "ابغى اعرف عن شركتكم", "محتاج اعرف اكثر", "وين مكانكم بالضبط", "رقم المهندس لو سمحت", "اتصل علي بعد المغرب", "صاحب الفيلا",
+    "مستأجر",
+  ];
+  for (const body of no) assert.equal(q([text(NEW_PREFILL), stage(), text(body)]).qualified, false, body);
+  // through the sender as well, for the variants of the reviewer's conversations 9, 10 and the company-profile counter-example
+  for (const body of ["شكرا جزيلا يا اخي", "Appreciate your response", "Very expensive", "Any discount available", "غالي جدا", "I need more information regarding yourselves",
+    "Background of the firm please", "Previous projects photos please", "ممكن اعرف من انتم", "Send me your company profile, are you based in Dubai?", "Company profile Dubai",
+    "How much in Dubai", "كم السعر في دبي", "Do you have showroom in Dubai?", "عندكم معرض في دبي؟", "Is your office in Business Bay?", "Let me discuss with my wife", "Mohammed Abdullah"]) {
+    assert.equal(await sentCount([STAGE, ["text", body]]), 0, body);
+  }
+  // a place name that is also an everyday word counts only as a short answer or after in / at / near / from
+  for (const body of ["The views are nice", "I fly Emirates", "nice marina pictures on your page", "downtown is too far for me"]) assert.equal(isPlaceText(body), false, body);
+  for (const body of ["Marina", "Springs 4", "The Springs", "villa in Marina", "it is at the Palm", "Downtown", "Emirates Hills"]) assert.equal(isPlaceText(body), true, body);
+  // a size or a count is not an address; a numbered address is
+  for (const body of ["G+1 villa 5000 sqft", "villa 6 bedrooms", "building 3 floors"]) assert.equal(isPlaceText(body), false, body);
+  for (const body of ["villa 44", "plot 55", "street 12", "Villa no. 7, cluster 3", "شارع 12"]) assert.equal(isPlaceText(body), true, body);
+  // the customer labels the place (a real conversation of 12-13: "Location Nad Al Shiba" / "Under construction")
+  for (const body of ["Location Nad Al Shiba", "Location: Wadi Al Amardi", "area - Seih Al Salam", "located in Al Lisaili farms", "community is Ghaf Woods"]) assert.equal(isPlaceText(body), true, body);
+  for (const body of ["location please", "Location?", "send location", "area", "what is your location", "your location please", "location not yet decided", "I will share location later"]) assert.equal(isPlaceText(body), false, body);
+  assert.equal(await sentCount([["text", "Hello! Can I get more info on this?"], ["text", "Location Nad Al Shiba"], ["text", "Under construction"]]), 1);
+  // a sales pitch is not a request for a quotation
+  assert.equal(hasExplicitProjectNeed("Business proposal for collaboration"), false);
+  assert.equal(hasExplicitProjectNeed("Please send me a proposal"), true);
+});
+test("after the stage answer, real places still qualify (independent review's list of 84, one non-place removed)", () => {
+  const yes = [
+    "Dubai Hills Estate", "Tilal Al Ghaf", "Nad Al Sheba 3", "Al Khawaneej 2", "Jumeirah Golf Estates", "Meydan", "District One", "DAMAC Hills 2",
+    "Akoya", "Al Barsha 3", "Barsha", "Zabeel", "The Villa project", "Living Legends", "Al Warqa 4", "Mohammed Bin Rashid City", "Khalifa City",
+    "Saadiyat", "Yas Island", "Al Zahia Sharjah", "Hoshi", "Al Rahmaniya", "Ajman", "RAK", "Al Ain", "Umm Suqeim", "Jumeirah 3", "Al Safa 2",
+    "Nadd Al Hamar", "Pearl Jumeira", "Dubai South", "Emaar South", "The Oasis", "Athlon", "Grand Polo", "Palmiera", "Haven", "Mira", "Reem", "Elan",
+    "Sobha Reserve", "Sobha Elwood", "Al Yelayiss", "Al Khail Heights", "Nshama", "Al Twar 3", "Shakhbout", "MBZ", "Al Shamkha",
+    "Riyadh City Abu Dhabi", "Al Reef", "Zayed City", "Al Jurf", "Ghantoot", "It's in Mudon", "my villa is in Arabian Ranches 3",
+    "Villa in Al Mizhar", "near Global Village", "behind Mirdif City Centre", "Where? In JVC", "Is JVC ok?", "الخوانيج", "ند الشبا", "البرشاء جنوب",
+    "المزهر", "الورقاء 4", "مردف", "ابوظبي", "مدينة خليفة", "الشارقة الرحمانية", "عجمان الزاهية", "العوير", "ند الحمر", "الطي", "حوشي",
+    "الخوانيج الثانية", "في العين", "فيلتي في جميرا", "ند الشبا الرابعة", "المرموم", "اللسيلي", "سيح شعيب", "الروية",
+  ];
+  assert.equal(yes.length, 83);
+  for (const body of yes) assert.deepEqual(q([text(NEW_PREFILL), stage(), text(body)]), { qualified: true, reason: "stage_and_text" }, body);
+  // the customer's own place, said next to a question or a request, still counts; a place inside a question to us does not
+  assert.equal(q([text(NEW_PREFILL), stage(), text("My villa is in JVC, can you call me?")]).qualified, true);
+  assert.equal(q([text(NEW_PREFILL), stage(), text("Send me your company profile. The villa is in JVC")]).qualified, true);
+  assert.equal(q([text(NEW_PREFILL), stage(), text("Is JVC ok?")]).qualified, true);
+  assert.equal(q([text(NEW_PREFILL), stage(), text("Do you cover JVC?")]).qualified, false);
+});
+test("sender: a long conversation is judged on its latest messages; sales feedback still releases it", async () => {
+  const s = scenario();
+  s.say(NOW + MIN, "image");
+  for (let n = 0; n < 320; n++) s.say(NOW + 2 * MIN + n * 1000, "text", "ok");
+  assert.equal((await s.run(NOW + 20 * MIN)).held_unqualified, 1);
+  s.sales({ quality: "good" });
+  assert.equal((await s.run(NOW + 35 * MIN)).delivered, 1);
+  await s.run(NOW + 40 * MIN);
+  assert.equal(s.sent.length, 1);
 });

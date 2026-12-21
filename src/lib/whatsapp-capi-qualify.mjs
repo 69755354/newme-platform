@@ -1,33 +1,53 @@
-// "Qualified only" gate for the WhatsApp CAPI LeadSubmitted event (Sam 2026-12-21; corrected 2026-12-22 after the review's
-// counter-examples). Pure functions: no database access, shared by scripts/whatsapp-capi-send.mjs and node:test.
+// Gate for the WhatsApp CAPI LeadSubmitted event. Pure functions: no database access, shared by
+// scripts/whatsapp-capi-send.mjs and node:test.
 //
-// A LeadSubmitted event is sent only when ANY of these holds for the customer's (inbound) messages:
+// Owner's rule (Sam 2026-12-22): "leads serve sales" - what sales say about a lead comes first.
+//   A. Sales said the lead is valid  -> send once, whatever the customer wrote (salesFeedbackVerdict = "valid").
+//   B. Sales said the lead is invalid -> an event not yet sent is not sent (verdict "invalid"). A sent event is never taken back.
+//   C. Sales have not said anything (default / empty / system-written values) -> the customer's own words decide (rules 1 and 3 below).
+// Sales feedback is read from what already reaches the OS database, nothing new is asked from sales:
+//   - leads.quality: written only by a person (OS rating, or the "Lead quality" dropdown of the Lead Register / the salespeople's
+//     sheets through the twice-daily drive sync: Qualified->good, Nurture->normal, Valid->valid, Not fit/Low->poor, Invalid/Fake->fake,
+//     Job seeker->job_seeker, Duplicate->duplicate). The default 'pending' ("Not assessed") and empty mean "no feedback yet".
+//   - when the rating is still the default: a quotation amount, a stage from requirement_confirmed on (people only; 'new' is the
+//     default and 'contacted' is set automatically by logging a contact), a won lead, or an existing QualifiedLead event for the same
+//     lead (queued only from sales actions: OS rating / milestones, a quote in the sheet, or the daily read of the Lead Register's
+//     dropdown, amount and written Day 1-5 feedback that shows drawings / quotation / site visit / meeting).
+//   An explicit rating wins over those softer signs in both directions. A lost lead is not "invalid" (real projects are lost too).
+//
+// Without sales feedback a LeadSubmitted event is sent only when ANY of these holds for the customer's (inbound) messages:
 //   1. place + stage: the customer answered the construction-stage question (list/button option stage_* or the words
 //      design / construction / renovation / moved in, English or Arabic) AND typed where the project is. A typed text is a
-//      place when it names a UAE emirate, city or community from src/lib/uae-places.mjs (any length: "JVC", "Mirdif", "دبي"),
-//      or carries an address word (plot, street, phase, tower, منطقة, شارع ...), or - for names the list does not know -
-//      still has 8 or more characters once greetings, thanks, price questions and other everyday words are removed.
-//      A question, a greeting, "thank you", "how much?" or a refusal is never a place. A place without a stage answer never
-//      qualifies by itself.
-//   2. drawings: the customer sent an image or a document AND the conversation shows it belongs to a project: a stage
-//      answer, or typed project text (a property word, a system/scope word, a drawing word such as "floor plan" / "مخطط",
-//      or a place). An attachment alone is not a drawing. (File names and captions are not stored, so they cannot be used.)
+//      place only when it names a UAE emirate, city or community from src/lib/uae-places.mjs (any length: "JVC", "Mirdif",
+//      "دبي"), or gives a numbered address (plot 55, street 12, phase 4, villa 44, شارع 12) or an Arabic address word with a name
+//      (منطقة ..., حي ...). There is no "long enough unknown text" rule any more (12-22 second review: after the stage answer
+//      "Very expensive", "Let me discuss with my wife", a person's name or "send me your company profile" were read as unknown
+//      place names). A community missing from the list is therefore held until it is added there (or sales say the lead is valid).
+//      The place must be said about the customer's project: a sentence that asks the price, asks about us ("are you based in
+//      Dubai?", "do you have a showroom in Dubai"), asks for company information, or declines is skipped even when it carries a
+//      place name. A place without a stage answer never qualifies by itself.
+//   2. (removed) attachments: only the type of an attachment is stored (no file name, caption or link), so the program cannot tell
+//      a floor plan from an unrelated photo or a CV. An image or a document never qualifies - alone, with a stage answer, or next
+//      to project words. Such a conversation waits for words that satisfy rule 1 or 3, or for sales to say the lead is valid.
 //   3. explicit project need, in the hand-typed text with the pre-filled ad sentence removed:
 //      a property word (villa, house, apartment, building, office, فيلا ...) together with a system/scope word
 //      (KNX, wired, whole, full home, automation, smart home, سمارت ...), or a request for a quotation or a site visit.
 //      Sentences that decline ("I don't need a quotation", "not interested", "لا أريد") are left out before this is judged;
 //      "price" / "how much" alone is not a request.
-// A conversation in which the customer is looking for a job (CV, vacancy, وظيفة ...) never qualifies.
-// The sales rating is deliberately NOT part of this gate (it drives the separate QualifiedLead event only).
-// Otherwise the event stays pending and is judged again on every run with the latest messages; once it is 7 days old
-// it is parked (reported as skipped_unqualified; see the sender).
+// A conversation in which the customer is looking for a job (CV, vacancy, وظيفة ...) never qualifies through its words.
+// An event that may not be sent stays pending and is judged again on every run with the latest sales feedback and messages; once it
+// is 7 days old (also the age limit Meta accepts for the click time) it is parked (see the sender).
 
-import { hasUaePlace, normalizePlaceText } from "./uae-places.mjs";
+import { namesUaePlace } from "./uae-places.mjs";
 
-export const QUALIFY_MIN_TEXT_CHARS = 8;
 export const UNQUALIFIED_EXPIRY_SECONDS = 7 * 86_400;
 export const GATED_EVENTS = Object.freeze(["LeadSubmitted"]);
-export const QUALIFYING_MEDIA_TYPES = Object.freeze(["image", "document"]);
+// leads.quality values that only a person can have written (see the header). Everything else is "no feedback yet".
+export const SALES_VALID_QUALITY = Object.freeze(["good", "normal", "valid"]);
+export const SALES_INVALID_QUALITY = Object.freeze(["poor", "fake", "job_seeker", "duplicate"]);
+// Stages only a person reaches (or the sheet sync, for a quotation with an amount typed by sales). 'new' is the default,
+// 'contacted' / 'no_answered' only say that somebody tried to reach the customer, 'lost' is not a verdict on the lead.
+export const SALES_VALID_STAGES = Object.freeze(["requirement_confirmed", "solution_submitted", "quotation_submitted", "negotiation", "pending_decision", "won"]);
 
 // The ads' pre-filled sentence when the customer deleted the "(Ref XX)" tail but kept the wording (old and new ads).
 const PREFILL_SENTENCES = [
@@ -70,7 +90,8 @@ const PROPERTY_WORDS = [
 ];
 // A request for a quotation or a site visit ("price" / "how much" alone is not one).
 const REQUEST_WORDS = [
-  /\bquot(?:e|es|ation|ations)\b/i, /\bestimate\b/i, /\bboq\b/i, /\bproposal\b/i,
+  // "proposal" only as something asked from us ("send me a proposal"), not "business proposal for collaboration"
+  /\bquot(?:e|es|ation|ations)\b/i, /\bestimate\b/i, /\bboq\b/i, /\b(?:send|share|need|want|prepare|give)\s+(?:me\s+|us\s+)?(?:an?\s+|the\s+|your\s+)?proposal\b/i,
   /\bsite\s+(?:visit|survey|inspection)\b/i, /\bvisit\s+(?:the\s+|my\s+|our\s+)?(?:site|villa|house|home|project|property|apartment|building|office)\b/i,
   /عرض\s*(?:ال)?(?:سعر|أسعار|اسعار)/, /تسعير(?:ة|ه)?/, /معاينة|معاينه/, /زيار(?:ة|ه)\s*(?:ال|لل)?(?:موقع|ميدانية|فيلا|بيت|منزل|مشروع)/,
 ];
@@ -95,27 +116,23 @@ const JOB_SEEKER = [
 const PRICE_QUESTION = [/\bhow\s+much\b/i, /\b(?:price|prices|pricing|cost|costs|rate|rates|budget)\b/i, /كم\s*(?:ال)?سعر|بكم|(?:ال)?(?:سعر|اسعار|أسعار|تكلفة|تكلفه)/];
 const QUESTION_MARK = /[?؟]/;
 const QUESTION_START = [/^\s*(?:where|what|when|how|why|who|which|can|could|do|does|is|are|will|would)\b/i, /(?:^|\s)(?:اين|أين|وين|متى|كيف|هل|شو|ايش|إيش|ليش|لماذا|ماذا)(?:\s|$)/];
+// A sentence about us, not about the customer's project (12-22 second review): company information, where we are, what we have.
+// Such a sentence is never the place of the project, even when it carries a place name ("Company profile Dubai").
+const ABOUT_US = [
+  /\b(?:company|firm|profile|introduction|intro|portfolio|catalog(?:ue)?s?|brochures?|website|web\s*site|instagram|facebook|tiktok|youtube|linkedin|e-?mail|presentation|references?|reviews?|experience|services?|products?|brands?|warranty|showrooms?|branch(?:es)?|head\s*office|your\s+(?:office|location|address|shop|store)|yourselves|advertisement|about\s+(?:you|your|u|newme))\b/i,
+  /(?:^|[^\u0621-\u064A])(?:و|ف)?(?:ال|لل|بال|ل|ب)?(?:شرك(?:ة|ه|ت)|مؤسس(?:ة|ه|ت)|بروفايل|ملف|تعريف|نبذ(?:ة|ه)|كتالوج|كتالوغ|بروشور|موقعكم|مكتبكم|مقركم|عنوانكم|فرعكم|فروعكم|عندكم|لديكم|معرض|معرضكم|انستقرام|انستغرام|انستا|فيسبوك|خدمات|منتجات|اعمال|أعمال|ضمان|اعلان|إعلان)(?:كم|ك|نا|كن)?(?:$|[^\u0621-\u064A])/,
+];
+// "are you ...?", "do you ...?", "can you ...?": a question put to us.
+const ASKS_US = /\b(?:you|your|yours|u|ur)\b|(?:^|[^\u0621-\u064A])(?:انتم|أنتم|انتو|انت|أنت)(?:$|[^\u0621-\u064A])/i;
 // Address words: a text carrying one is a place even when the community is not in the list.
 const PLACE_CUES = [
-  /\b(?:plot|street|st\.|road|rd\.|phase|block|tower|cluster|sector|district|community|compound|zone)\b/i, /\bvilla\s*(?:no\.?|number|#)?\s*\d+/i,
-  /(?:^|[^\u0621-\u064A])(?:منطق(?:ة|ه)|شارع|حي|قطع(?:ة|ه)|مجمع|برج|مخطط\s*رقم|بلوك)(?:$|[^\u0621-\u064A])/,
+  // a number of at most 4 digits that is not a size or a count ("villa 5000 sqft", "building 3 floors")
+  /\b(?:plot|street|st\.?|road|rd\.?|phase|block|tower|cluster|sector|district|zone|villa|building|bldg|unit)\s*(?:no\.?|number|#)?\s*[a-z]?\d{1,4}(?!\d)(?!\s*(?:sq|m2|sqm|sqft|meters?|bed|br\b|rooms?|floors?|k\b|aed|dhs?))/i,
+  /\b\d+(?:st|nd|rd|th)?\s+(?:street|st\.?|road|rd\.?)\b/i,
+  // the customer labels it: "Location Nad Al Shiba", "area: Al Yalayis 2", "located in Sobha Hartland 2" (not "location please", "location?")
+  /\b(?:location|located|area|community)\s*(?:is\b|[:=-])?\s*(?:in\s+|at\s+)?(?!(?:please|pls|plz|send|share|map|pin|link|details?|of|for|and|or|is|are|not|yet|later|soon|tomorrow|today|now|will|i|we|you|your|the\s+same|same|same|unknown|tbd|na)\b)[A-Za-z]{3,}/i,
+  /(?:^|[^\u0621-\u064A])(?:منطق(?:ة|ه)|شارع|حي|قطع(?:ة|ه)|مجمع|برج|مخطط\s*رقم|بلوك)\s+[\u0621-\u064A0-9\u0660-\u0669]{2,}/,
 ];
-// Everyday words that are never part of a place name. What is left of a typed text after these (and the stage words) are
-// removed is taken as an unknown place name when it is long enough.
-const EVERYDAY = new Set((
-  "hi hello hey hii helo dear sir madam mr mrs good morning afternoon evening night thanks thank you thx ty tnx ok okay okey k yes no yeah yep yup nope sure fine great nice cool perfect " +
-  "please pls plz kindly i im me my mine we us our you your yours u ur it its is am are was were be been the a an and or but so to for of in on at by with from about this that these those there here " +
-  "want wanna need like would will shall can could may do does did done have has had know more less info information details detail send sent share call called contact number phone " +
-  "price prices pricing cost costs much many how what when where which who why quote quotation quotations offer offers catalog catalogue brochure brochures " +
-  "smart home homes house villa villas apartment flat system systems automation knx wired wireless zigbee wifi panel panels switch switches lighting light lights curtain curtains " +
-  "project projects new just got get keys key interested interest looking look tell let any some all not now later today tomorrow soon time visit showroom location address " +
-  "whatsapp message messages msg reply waiting wait still too also very really only one two three first asap as possible sorry noted welcome bye see check checking " +
-  "photo photos picture pictures pic image images file files pdf attached attachment video videos " +
-  "مرحبا مرحبه السلام سلام عليكم وعليكم اهلا هلا هاي شكرا مشكور مشكورين تمام تم اوكي اوك نعم لا اي ايوه ايه كم السعر سعر الاسعار اسعار بكم ابغي ابغا ابي اريد نريد احتاج بدي ممكن لو سمحت " +
-  "من فضلك تفاصيل التفاصيل معلومات ارسل ارسلوا ابعث اتصل اتصلوا رقم بيت البيت ذكي الذكي سمارت هوم نظام النظام فيلا الفيلا شقه منزل انا عندي في علي عن هل ما هذا هذه الله يعطيك يعطيكم العافيه " +
-  "صباح مساء الخير النور ورحمه وبركاته حياك حياكم ان شاء باذن جزاك خير صوره صور ملف"
-).split(/\s+/).map((w) => normalizePlaceText(w)).filter(Boolean));
-
 // Sentence ends, commas, line breaks and a contrast word ("... but please send a quotation") start a new part.
 const PART_BREAK = /([.!?؟\n,;،؛]+|\s+(?:but|however|though|instead|لكن|ولكن|بس)\s+)/i;
 const declines = (part) => REFUSAL.some((re) => re.test(part));
@@ -147,26 +164,28 @@ export function isJobSeekerText(typed) {
 }
 
 /**
- * True when a typed text (pre-filled sentence and stage words already removed) says where the project is.
- * A known UAE place name of any length, an address word, or an unknown name of 8+ characters; never a refusal, a question about
- * the price, a greeting or thanks.
+ * True when a typed text (pre-filled sentence and stage words already removed) says where the project is: one of its sentences
+ * names a UAE place or gives a numbered address, and that sentence is not a refusal, a price question, about us, or a question to us.
  */
 export function isPlaceText(typed) {
   if (typeof typed !== "string" || !typed.trim() || isJobSeekerText(typed)) return false;
   const kept = withoutRefusals(typed);
   if (!kept.trim()) return false;
-  if (hasUaePlace(kept)) return true;
-  if (QUESTION_MARK.test(typed) || QUESTION_START.some((re) => re.test(kept)) || PRICE_QUESTION.some((re) => re.test(kept))) return false;
-  if (PLACE_CUES.some((re) => re.test(kept))) return true;
-  const left = normalizePlaceText(kept).split(" ").filter((word) => word && !EVERYDAY.has(word) && !/^\d+$/.test(word));
-  return left.join(" ").length >= QUALIFY_MIN_TEXT_CHARS;
+  const pieces = kept.split(/([.!?؟\n;؛]+)/); // sentence, its end mark, sentence, ...
+  for (let i = 0; i < pieces.length; i += 2) {
+    const asked = QUESTION_MARK.test(pieces[i + 1] ?? "");
+    // Clauses of one sentence are judged one by one ("My villa is in JVC, can you call me?": the first clause is the place, the second
+    // is the question), but an address is often written with commas ("villa 12, street 4, Al Barsha"), so any clause may carry it.
+    const clauses = pieces[i].split(/[,،]+/).filter((c) => c.trim());
+    for (const [n, clause] of clauses.entries()) {
+      if (PRICE_QUESTION.some((re) => re.test(clause)) || ABOUT_US.some((re) => re.test(clause))) continue;
+      const question = QUESTION_START.some((re) => re.test(clause)) || (asked && n === clauses.length - 1);
+      if (question && ASKS_US.test(clause)) continue;
+      if (namesUaePlace(clause) || PLACE_CUES.some((re) => re.test(clause))) return true;
+    }
+  }
+  return false;
 }
-
-// Words that tie an attachment to a project (rule 2), besides property / scope words and place names.
-const DRAWING_WORDS = [
-  /\b(?:floor\s*plans?|plans?|drawings?|layouts?|blueprints?|autocad|dwg|elevations?|boq|site\s+(?:photo|picture|pic)s?)\b/i,
-  /مخطط|مخططات|خريط(?:ة|ه)|خرائط|رسومات|المخطط/,
-];
 
 /** Strip what the customer did not type: the ad's pre-filled sentence (with or without its "(Ref XX)" code), Meta's form hand-off message, and known templates. */
 export function stripPrefill(text, templates = []) {
@@ -217,19 +236,30 @@ export function hasExplicitProjectNeed(text) {
   return scope && PROPERTY_WORDS.some((re) => { re.lastIndex = 0; return re.test(rest); });
 }
 
-/** True when typed text shows that an attachment belongs to a project: a property word, a system/scope word, a drawing word or a place. */
-export function hasProjectContext(text) {
-  if (typeof text !== "string" || !text.trim() || isJobSeekerText(text)) return false;
-  const typed = withoutRefusals(text);
-  if (!typed.trim()) return false;
-  const any = (list) => list.some((re) => { re.lastIndex = 0; return re.test(typed); });
-  return any(DRAWING_WORDS) || any(PROPERTY_WORDS) || any(SCOPE_WORDS) || hasUaePlace(typed);
+/**
+ * What sales have said about a lead: { verdict: "valid" | "invalid" | "none", reason }.
+ * lead: the OS row { quality, stage, final_status, quotation_value }; hasQualifiedEvent: a QualifiedLead event exists for the lead.
+ * An explicit rating decides alone; without one the softer signs can only make the lead valid. Defaults, empty and unknown values are "none".
+ */
+export function salesFeedbackVerdict({ lead = null, hasQualifiedEvent = false } = {}) {
+  const word = (v) => (typeof v === "string" ? v.trim().toLowerCase() : "");
+  const quality = word(lead?.quality);
+  if (SALES_INVALID_QUALITY.includes(quality)) return { verdict: "invalid", reason: `quality_${quality}` };
+  if (SALES_VALID_QUALITY.includes(quality)) return { verdict: "valid", reason: `quality_${quality}` };
+  if (word(lead?.stage) === "fake") return { verdict: "invalid", reason: "stage_fake" };
+  // numeric(12,2) comes back as a number or a string; only a plain positive amount counts
+  const raw = lead?.quotation_value;
+  const amount = typeof raw === "number" ? raw : (typeof raw === "string" && /^\s*\d+(\.\d+)?\s*$/.test(raw) ? Number(raw) : NaN);
+  if (Number.isFinite(amount) && amount > 0) return { verdict: "valid", reason: "quotation" };
+  if (SALES_VALID_STAGES.includes(word(lead?.stage)) || word(lead?.final_status) === "won") return { verdict: "valid", reason: "stage" };
+  if (hasQualifiedEvent === true) return { verdict: "valid", reason: "qualified_event" };
+  return { verdict: "none", reason: "none" };
 }
 
 /**
- * Decide whether a LeadSubmitted event is qualified.
+ * Judge the customer's own words (used only while sales have not said anything).
  * messages: [{direction, message_type, body}] for the lead's conversation(s); templates: extra pre-filled sentences.
- * Returns { qualified, reason } where reason is stage_and_text | media (attachment with a stage answer or project text) | project_need | none.
+ * Returns { qualified, reason } where reason is stage_and_text | project_need | none. Attachments are ignored.
  */
 export function evaluateLeadQualification({ messages = [], templates = [] } = {}) {
   const inbound = (messages || []).filter(isInbound);
@@ -238,10 +268,6 @@ export function evaluateLeadQualification({ messages = [], templates = [] } = {}
   const allTyped = [...typedOf.values()].join(" \n ");
   if (isJobSeekerText(allTyped)) return { qualified: false, reason: "none" };
   const stageMessages = inbound.filter(isStageAnswer);
-  // Rule 2: an attachment counts as drawings only together with a stage answer or typed project text.
-  if (inbound.some((m) => QUALIFYING_MEDIA_TYPES.includes(m.message_type)) && (stageMessages.length || hasProjectContext(allTyped))) {
-    return { qualified: true, reason: "media" };
-  }
   // Rule 1: a place counts only together with a stage answer.
   if (stageMessages.length) {
     for (const [m, typed] of typedOf) {
@@ -260,12 +286,23 @@ export function evaluateLeadQualification({ messages = [], templates = [] } = {}
 }
 
 /**
- * Action for one queued event: "send" (not gated or qualified), "hold" (unqualified, younger than 7 days), "skip" (unqualified, 7 days old).
+ * Sales feedback first, the customer's words second: { send, reason } for a LeadSubmitted event.
+ * reason: sales_valid | sales_invalid | stage_and_text | project_need | none.
+ */
+export function decideLeadSubmitted({ sales = null, qualification = null } = {}) {
+  if (sales?.verdict === "valid") return { send: true, reason: "sales_valid" };
+  if (sales?.verdict === "invalid") return { send: false, reason: "sales_invalid" };
+  return qualification?.qualified === true ? { send: true, reason: qualification.reason } : { send: false, reason: "none" };
+}
+
+/**
+ * Action for one queued event: "send" (not gated, or allowed), "hold" (not allowed, younger than 7 days), "skip" (not allowed, 7 days old).
  * createdAtMs: when the event was queued; eventTimeSec: the click time Meta will be told (Meta accepts 7 days); nowMs: current time.
+ * qualification: anything with a truthy .qualified or .send (evaluateLeadQualification or decideLeadSubmitted).
  */
 export function planQualifiedSend({ eventName, createdAtMs, eventTimeSec, nowMs, qualification }) {
   if (!GATED_EVENTS.includes(eventName)) return "send";
-  if (qualification?.qualified) return "send";
+  if (qualification?.qualified === true || qualification?.send === true) return "send";
   if (Number.isFinite(createdAtMs) && nowMs - createdAtMs >= UNQUALIFIED_EXPIRY_SECONDS * 1000) return "skip";
   if (Number.isFinite(eventTimeSec) && nowMs / 1000 - eventTimeSec >= UNQUALIFIED_EXPIRY_SECONDS) return "skip";
   return "hold";

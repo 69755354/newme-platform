@@ -26,7 +26,15 @@ madinat al riyadh|riyadh city|al wathba|jubail island|al jurf|al dhafra|al jimi|
 aljada|tilal city|al zahia|muwaileh|al khan|al majaz|al rahmaniya|al suyoh|hoshi|al tay|masaar|nasma|maryam island|al qasimia|al taawun|university city
 al zorah|al rawda|al mowaihat|al helio|al yasmeen|al hamidiya|emirates city|masfout
 al hamra|mina al arab|al marjan island|marjan island|al dhait|khuzam|al rams
+nadd al hamar|nadd al shiba|nad al shiba|nad al sheba 1|nadd al sheba|nad alsheba|nad al shibba|grand polo|palmiera|sobha reserve|sobha elwood|sobha sanctuary|al yelayiss|yalayis|al khail heights|shakhbout|global village|saih shuaib|
+akoya|akoya oxygen|the oasis|athlon|haven|mira|mira oasis|reem|elan|nshama|the villa|al tai|al marmoom|marmoom|al lisaili|lisaili|al ruwayyah|ruwayyah
 `;
+
+// Names that are also everyday English words ("the views are nice", "I fly Emirates"). Alone they count as a place only as a
+// short answer (at most one other word, "Springs 4") or after in / at / near / from ("villa in Marina") - see isAmbiguousPlaceUse.
+const AMBIGUOUS = new Set(`emirates|palm|the palm|marina|springs|the springs|meadows|the meadows|the lakes|the greens|the views|the gardens
+downtown|serena|the valley|mira|haven|reem|elan|the oasis|the villa|layan|corniche|town square|green community|city walk|dip|majan|la mer|uae|u a e`
+  .split(/[|\n]/).map((n) => n.trim()).filter(Boolean));
 
 const ARABIC = `
 الامارات|دبي|ابوظبي|ابو ظبي|الشارقه|عجمان|راس الخيمه|الفجيره|ام القيوين|العين|خورفكان|كلباء|دبا|الذيد|حتا|ليوا
@@ -38,6 +46,7 @@ const ARABIC = `
 شاطئ الراحه|الريف|مدينه زايد|السمحه|مدينه الرياض|الوثبه|الظفره
 الجاده|الزاهيه|مويلح|الخان|المجاز|الرحمانيه|السيوح|حوشي|القاسميه|التعاون
 الزوراء|الجرف|الروضه|المويهات|الحميديه|الياسمين|الحمرا|ميناء العرب|جزيره المرجان|الرمس
+الطي|المرموم|اللسيلي|الرويه|سيح شعيب|اليلايس|القريه العالميه
 `;
 
 const AR_LETTERS = "\\u0621-\\u064A";
@@ -74,6 +83,19 @@ export function findUaePlaces(text) {
 /** True when the text names a UAE emirate, city or community. */
 export function hasUaePlace(text) {
   return findUaePlaces(text).length > 0;
+}
+
+/**
+ * True when the text names a UAE place in a way that reads as "where the project is": any name that is not an everyday English word,
+ * or an everyday-word name ("Marina", "Springs", "Emirates") given as a short answer (at most one other word) or after in / at / near / from.
+ */
+export function namesUaePlace(text) {
+  const found = findUaePlaces(text);
+  if (!found.length) return false;
+  if (found.some((name) => !AMBIGUOUS.has(name))) return true;
+  const norm = normalizePlaceText(text);
+  if (found.some((name) => new RegExp(`(?<![a-z0-9])(?:in|at|near|from)(?: the)? ${escape(name.replace(/^the /, ""))}(?![a-z0-9])`).test(norm))) return true;
+  return withoutUaePlaces(text).split(" ").filter(Boolean).length <= 1;
 }
 
 /** The text with every recognised place name blanked (used to see what else was typed). */

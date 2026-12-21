@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { evaluateLeadQualification, planQualifiedSend, stripPrefill, SKIPPED_UNQUALIFIED } from "../../src/lib/whatsapp-capi-qualify.mjs";
+import { evaluateLeadQualification, planQualifiedSend, stripPrefill } from "../../src/lib/whatsapp-capi-qualify.mjs";
 import { messageBody, messageBodyKind } from "../../src/lib/whatsapp-ctwa.mjs";
 import { sendWhatsAppCapiEvents } from "../../scripts/whatsapp-capi-send.mjs";
 
@@ -136,7 +136,7 @@ test("sender: 7 days old and unqualified is marked skipped_unqualified and never
   const db = fakeDb({ events: [old], messages: [first] });
   const s = await sendWhatsAppCapiEvents(db, { execute: true, send: async (p) => sent.push(p), clock: () => NOW });
   assert.equal(s.skipped_unqualified, 1); assert.equal(sent.length, 0);
-  assert.deepEqual(db.updates.map((u) => u.status), [SKIPPED_UNQUALIFIED]);
+  assert.deepEqual(db.updates, [{ attempts: 5 }]); // parked: out of the queue, status unchanged, no alert
 });
 test("sender: dry run never writes the skip", async () => {
   const old = ev({ created_at: new Date(NOW - 8 * 86400_000).toISOString() });

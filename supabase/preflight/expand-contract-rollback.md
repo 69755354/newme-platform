@@ -91,7 +91,7 @@ phase):
 20260817230000_lead_rebalance_plan_idempotency.sql
 ```
 
-Contract phase — these twenty-seven files, in order, pushed only after §4 step 6 passes:
+Contract phase — these twenty-six files, in order, pushed only after §4 step 6 passes:
 
 ```contract
 20260818000000_money_direct_write_contract_phase.sql
@@ -120,7 +120,6 @@ Contract phase — these twenty-seven files, in order, pushed only after §4 ste
 20261126000200_s46_milestone_order_ignores_reopened.sql
 20261126000300_s46_quotation_value_currency_and_lock.sql
 20261213100000_s54_whatsapp_ad_id_without_click.sql
-20261221100000_wa_capi_skipped_unqualified_status.sql
 ```
 
 ### How the split is executed: a manifest, not a moved file
@@ -1047,7 +1046,7 @@ select count(*) from supabase_migrations.schema_migrations
 -- which allows the CAPI delivery event without enabling automatic replay
 select version from supabase_migrations.schema_migrations
  order by version desc limit 1;
--- expect 20261221100000
+-- expect 20261213100000
 ```
 
 `sudo /usr/local/sbin/newme-deploy db-transition <release-sha>

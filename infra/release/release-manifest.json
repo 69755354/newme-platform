@@ -330,12 +330,6 @@
       "version": "20261213100000",
       "file": "20261213100000_s54_whatsapp_ad_id_without_click.sql",
       "sha256": "48891317e29e07d26f66f1f2419d3127a9c0fadfdb867e72a9ca4ba4c2f38728"
-    },
-    {
-      "$comment": "2026-12-21: widens the existing CHECK on public.whatsapp_capi_events.status to also allow skipped_unqualified (LeadSubmitted events of conversations that never qualified, marked after 7 days by scripts/whatsapp-capi-send.mjs). Additive: drops and re-adds the one check constraint with the same five values plus one; no data, column, policy or grant changes.",
-      "version": "20261221100000",
-      "file": "20261221100000_wa_capi_skipped_unqualified_status.sql",
-      "sha256": "06d287164d436bb5b9f3313e2f0b5bd0db12c0de0e8e680049989fc039ccf772"
     }
   ],
   "companions": [
@@ -751,11 +745,6 @@
           "name": "s54-whatsapp-ad-id-without-click",
           "expect": true,
           "sql": "SELECT coalesce((SELECT count(*)=1 AND bool_and(p.prosecdef) AND bool_and(p.proconfig @> ARRAY['search_path=pg_catalog, public, pg_temp']::text[]) AND bool_and(p.prosrc LIKE '%S54 ad id without click id v1%') AND bool_and(p.prosrc LIKE '%S31 corrective v1%') AND bool_and(has_function_privilege('service_role',p.oid,'EXECUTE')) AND bool_and(NOT has_function_privilege('anon',p.oid,'EXECUTE')) AND bool_and(NOT has_function_privilege('authenticated',p.oid,'EXECUTE')) FROM pg_catalog.pg_proc p WHERE p.oid=to_regprocedure('public.record_whatsapp_ad_event(jsonb,boolean)')),false)"
-        },
-        {
-          "name": "wa-capi-skipped-unqualified-status",
-          "expect": true,
-          "sql": "SELECT coalesce((SELECT count(*)=1 AND bool_and(pg_get_constraintdef(c.oid) LIKE '%skipped_unqualified%') FROM pg_catalog.pg_constraint c WHERE c.conrelid=to_regclass('public.whatsapp_capi_events') AND c.conname='whatsapp_capi_events_status_check'),false)"
         }
       ]
     }

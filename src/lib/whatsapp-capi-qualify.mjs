@@ -7,11 +7,10 @@
 //      message of >= 8 characters after the pre-filled ad sentence is removed;
 //   2. the customer sent an image or a document;
 //   3. sales rated the lead good or normal.
-// Otherwise the event stays pending; once it is 7 days old it is marked skipped_unqualified.
+// Otherwise the event stays pending; once it is 7 days old it is parked (reported as skipped_unqualified; see the sender).
 
 export const QUALIFY_MIN_TEXT_CHARS = 8;
 export const UNQUALIFIED_EXPIRY_SECONDS = 7 * 86_400;
-export const SKIPPED_UNQUALIFIED = "skipped_unqualified";
 export const GATED_EVENTS = Object.freeze(["LeadSubmitted"]);
 export const QUALIFYING_RATINGS = Object.freeze(["good", "normal"]);
 export const QUALIFYING_MEDIA_TYPES = Object.freeze(["image", "document"]);

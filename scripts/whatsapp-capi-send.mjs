@@ -8,7 +8,7 @@ import { realpathSync as realpathOf } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { createClient } from "@supabase/supabase-js";
 import { hashedContactKeys } from "../src/lib/meta-crm-events.ts";
-import { evaluateLeadQualification, planQualifiedSend, SKIPPED_UNQUALIFIED } from "../src/lib/whatsapp-capi-qualify.mjs";
+import { evaluateLeadQualification, planQualifiedSend } from "../src/lib/whatsapp-capi-qualify.mjs";
 import { buildWhatsAppCapiPayload, sendWhatsAppCapiPayload, WA_CAPI_EVENT_MAX_AGE_SECONDS } from "../src/lib/whatsapp-capi.mjs";
 
 const WA_CAPI_TABLE = "whatsapp_capi_events";
@@ -45,7 +45,9 @@ export async function sendWhatsAppCapiEvents(db, { execute = false, limit = 50, 
       if (rated === "poor") { summary.skipped_rated_bad++; continue; }
     }
     // Sam 12-21: LeadSubmitted goes out only for a qualified conversation (stage answer + typed place, an image/file, or a good/normal
-    // rating). Otherwise it stays pending untouched; once 7 days old it is marked skipped_unqualified. Other events are unaffected.
+    // rating). Otherwise it stays pending untouched; once 7 days old it is parked as skipped_unqualified: status stays pending but attempts is set to
+    // the maximum, which takes it out of the queue query without a migration (the status CHECK has no such value) and out of the alerts
+    // (exhausted counts only failed/sending). To release one: set attempts back to 0. Other events are unaffected.
     if (row.event_name === "LeadSubmitted") {
       let action = "hold";
       try {
@@ -62,7 +64,7 @@ export async function sendWhatsAppCapiEvents(db, { execute = false, limit = 50, 
       if (action === "skip") {
         if (execute) {
           try {
-            const marked = await db.from(WA_CAPI_TABLE).update({ status: SKIPPED_UNQUALIFIED }).eq("id", row.id).eq("status", row.status).eq("attempts", row.attempts).select("id").maybeSingle();
+            const marked = await db.from(WA_CAPI_TABLE).update({ attempts: MAX_ATTEMPTS }).eq("id", row.id).eq("status", row.status).eq("attempts", row.attempts).select("id").maybeSingle();
             if (marked.error) summary.skip_mark_failed++; else summary.skipped_unqualified++;
           } catch { summary.skip_mark_failed++; }
         } else summary.skipped_unqualified++;

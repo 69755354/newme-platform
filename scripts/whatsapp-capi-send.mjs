@@ -8,7 +8,7 @@ import { realpathSync as realpathOf } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { createClient } from "@supabase/supabase-js";
 import { hashedContactKeys } from "../src/lib/meta-crm-events.ts";
-import { decideLeadSubmitted, evaluateLeadQualification, planQualifiedSend, salesFeedbackVerdict } from "../src/lib/whatsapp-capi-qualify.mjs";
+import { SALES_INVALID_QUALITY, decideLeadSubmitted, evaluateLeadQualification, planQualifiedSend, salesFeedbackVerdict } from "../src/lib/whatsapp-capi-qualify.mjs";
 import { buildWhatsAppCapiPayload, sendWhatsAppCapiPayload, WA_CAPI_EVENT_MAX_AGE_SECONDS } from "../src/lib/whatsapp-capi.mjs";
 
 const WA_CAPI_TABLE = "whatsapp_capi_events";
@@ -42,12 +42,14 @@ export async function sendWhatsAppCapiEvents(db, { execute = false, limit = 50, 
   if (parked.error) throw new Error("WhatsApp CAPI queue unavailable");
   summary.review_pending = (parked.data || []).length;
   for (const row of queue.data || []) {
-    // Queued but unsent and the lead has since been rated poor: leave it in the queue untouched (no send, no alert), and do not
-    // let it use up this run's batch.
+    // Queued but unsent and sales have since said the lead is invalid (poor / fake / job seeker / duplicate; Sam 12-22: an invalid lead's
+    // unsent events are not sent): leave it in the queue untouched (no send, no alert), and do not let it use up this run's batch.
+    // When the rating cannot be read the event waits for the next run instead of being sent blind.
     if (row.event_name === "QualifiedLead" && row.lead_id) {
-      let rated = null;
-      try { rated = (await db.from("leads").select("quality").eq("id", row.lead_id).maybeSingle())?.data?.quality ?? null; } catch { /* lookup failure: treat as not rated */ }
-      if (rated === "poor") { summary.skipped_rated_bad++; continue; }
+      let rated = null; let unread = false;
+      try { const read = await db.from("leads").select("quality").eq("id", row.lead_id).maybeSingle(); if (read?.error) unread = true; else rated = read?.data?.quality ?? null; } catch { unread = true; }
+      if (unread) { summary.busy++; continue; }
+      if (typeof rated === "string" && SALES_INVALID_QUALITY.includes(rated.trim().toLowerCase())) { summary.skipped_rated_bad++; continue; }
     }
     // Sam 12-22 ("leads serve sales"): for LeadSubmitted the sales feedback is read first. Valid -> send once, whatever the customer
     // wrote. Invalid -> not sent. No feedback yet (default / empty values) -> the customer's own words decide (stage answer + place,
@@ -89,8 +91,8 @@ export async function sendWhatsAppCapiEvents(db, { execute = false, limit = 50, 
         action = planQualifiedSend({ eventName: row.event_name, createdAtMs: Date.parse(row.created_at || ""), eventTimeSec: Number(row.event_time),
           nowMs: clock(), qualification: decision });
       } catch { action = "hold"; reason = "none"; }
-      // Only an untouched pending row is ever parked; anything else just waits.
-      if (action === "hold" || (action === "skip" && row.status !== "pending")) {
+      // A pending row, or one whose earlier send failed, is parked (back to pending, so it raises no alert); a row being sent just waits.
+      if (action === "hold" || (action === "skip" && row.status !== "pending" && row.status !== "failed")) {
         summary.held_unqualified++; if (reason === "sales_invalid") summary.held_sales_invalid++;
         continue;
       }
@@ -98,9 +100,10 @@ export async function sendWhatsAppCapiEvents(db, { execute = false, limit = 50, 
         const count = () => { summary.skipped_unqualified++; if (reason === "sales_invalid") summary.skipped_sales_invalid++; };
         if (execute) {
           try {
-            const marked = await db.from(WA_CAPI_TABLE).update({ attempts: reason === "sales_invalid" ? PARKED_SALES_INVALID : PARKED_UNQUALIFIED })
+            const marked = await db.from(WA_CAPI_TABLE).update({ status: "pending", attempts: reason === "sales_invalid" ? PARKED_SALES_INVALID : PARKED_UNQUALIFIED })
               .eq("id", row.id).eq("status", row.status).eq("attempts", row.attempts).select("id").maybeSingle();
-            if (marked.error) summary.skip_mark_failed++; else count();
+            // no row back = somebody else changed it in between: not parked, judged again next run
+            if (marked.error) summary.skip_mark_failed++; else if (marked.data) count();
           } catch { summary.skip_mark_failed++; }
         } else count();
         continue;

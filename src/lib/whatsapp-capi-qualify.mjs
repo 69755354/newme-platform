@@ -51,7 +51,7 @@ export const SALES_VALID_STAGES = Object.freeze(["requirement_confirmed", "solut
 
 // The ads' pre-filled sentence when the customer deleted the "(Ref XX)" tail but kept the wording (old and new ads).
 const PREFILL_SENTENCES = [
-  /(?:(?:hi|hello|hey)\b[\s,!.]*)?(?:newme\b[\s,!.]*)?i\s*(?:['’`]?d|\s+would)?\s+(?:like|want)\s+to\s+know\s+more\s+about\s+(?:an?\s+|the\s+)?(?:knx\s+)?smart\s+home\s+for\s+my\s+villa[\s.!]*/gi,
+  /(?:(?:hi|hello|hey)\b[\s,!.]*)?(?:newme\b[\s,!.]*)?i\s*(?:['’`]?d|\s+would)?\s+(?:like|want)\s+to\s+know\s+(?:more\s+)?about\s+(?:an?\s+|the\s+)?(?:knx\s+)?smart\s+homes?\s+for\s+my\s+(?:villa|home|house)[\s.!]*(?:\(\s*ref\s*[A-Za-z0-9]{1,8}\s*\)[.!]?)?/gi,
 ];
 
 // Meta's own hand-off message after an instant form ("Hello! I filled out your form ... Full name: ... Phone number: ..."), in any
@@ -61,13 +61,23 @@ const FORM_HANDOFF = /\bfull\s+name\s*:/i;
 const STAGE_ID = /\bstage_(design|construction|renovation|moved_in|other)\b/i;
 // Titles of the list/button options and free-typed equivalents. "other" is only accepted through its option id/title.
 const STAGE_WORDS = [
-  /\bdesign(?:ing)?(?:\s*stage)?\b/i, /\bunder\s*construction\b/i, /\bconstruction\b/i, /\bcan\s*wire\b/i, /\brenovat\w*/i, /\brefurb\w*/i,
-  /\bmoved\s*in\b/i, /\balready\s*(?:live|living)\b/i, /\badding\s*features\b/i,
+  // "design" / "construction" are everyday words too ("nice design!"): they count with stage / phase, after in / under / still / at,
+  // as "designing", or as a short answer of at most three words (see isStageAnswer).
+  /\bdesign(?:ing)?\s*(?:stage|phase)\b/i, /\b(?:in|at|under|still|the|early|planning|and)\s+(?:the\s+)?design\b/i, /\bdesigning\b/i,
+  /\bunder\s*construction\b/i, /\bconstruction\s*(?:stage|phase|started|ongoing|in\s+progress|is|will)\b/i, /\b(?:in|at|still|the|during|started|start)\s+(?:the\s+)?construction\b/i, /\bcan\s*wire\b/i, /\brenovat\w*/i, /\brefurb\w*/i,
+  /\bmoved\s*in\b/i, /\balready\s*(?:live|living)\b/i, /\badding\s*features\b/i, /\bfinishing(?:\s*stage)?\b/i, /\bfit[\s-]?out\b/i,
+  // Arabic typed in Latin letters (Arabizi): under construction, design, finishing, renovation, "we are building"
+  /\bta7t\s+(?:el|al|il)?\s*[ie]n(?:sh|ch)a(?:2|a|'|’)?\b/i, /\btaht\s+(?:el|al|il)?\s*[ie]nsha+\b/i, /\b(?:bl|bil|bel|fi|f)?\s*ta[sz]m[ie]+m\b/i, /\btash?t[ie]+b\b/i, /\bta[jg]d[ie]+d\b/i, /\btarm[ie]+m\b/i,
+  /\b3am\s+n3am+[ae]r\b/i, /\bn3am+[ae]r\b/i, /\b(?:3am\s+)?nebni\b/i, /\bb[ie]na2\b/i,
   // Longest phrase first: the place text is what is left after these are removed, so a whole stage phrase must go in one piece.
-  /(?:في\s*)?مرحلة\s*(?:ال)?(?:تصميم|إنشاء|انشاء|بناء|تجديد|ترميم)/, /(?:قيد|تحت)\s*(?:الإنشاء|الانشاء|البناء|التجديد|الترميم)/,
-  /(?:ال)?تصميم/, /(?:ال)?(?:إنشاء|انشاء)/, /(?:ال)?(?:تجديد|ترميم)/,
-  /سكنت|أسكن|اسكن|مقيم|انتقلت|تم\s*السكن/,
+  /(?:في\s*)?مرحلة\s*(?:ال)?(?:تصميم|إنشاء|انشاء|بناء|تجديد|ترميم|تشطيب|تشطيبات)/, /(?:قيد|تحت)\s*(?:الإنشاء|الانشاء|البناء|التجديد|الترميم|التشطيب)/,
+  // "انشاء الله" is inshallah written as one word, not "construction"
+  /مرحل(?:ة|ه)\s+(?:ال)?(?:design|construction|renovation|finishing)/i,
+  /(?:ال)?تصميم/, /(?:ال)?(?:إنشاء|انشاء)(?!\s*الله)/, /(?:ال)?(?:تجديد|ترميم)/, /(?:ال)?تشطيب(?:ات)?/,
+  /سكنت|أسكن|اسكن|ساكن|ساكنين|مقيم|انتقلت|تم\s*السكن/,
 ];
+
+const SHORT_STAGE = /\b(?:design|construction)\b/i;
 
 // ---- explicit project need (rule 3) ----
 const AR = "\\u0621-\\u064A"; // Arabic letters; \b does not work on them
@@ -75,10 +85,12 @@ const ar = (words, { prefix = "(?:و|ف)?(?:ال|لل|بال|ل|ب)?", suffix = 
   new RegExp(`(?<![${AR}])${prefix}(?:${words})${suffix}(?![${AR}])`, "g");
 // System / scope words. They are blanked before the property words are looked up, so "smart home" alone is not a property.
 const SCOPE_WORDS = [
-  /\bknx\b/gi, /\b(?:hard[\s-]?)?wired\b/gi, /\bwiring\b/gi, /\bwhole\b/gi, /\bentire\b/gi,
+  /\bknx\b/gi, /\b(?:hard[\s-]?)?wired\b/gi, /\bwiring\b/gi,
+  // "whole villa" / "entire house" / "whole-villa": the scope word alone ("the whole day") is not one
+  /\b(?:whole|entire)(?=[\s-]+(?:\w+\s+)?(?:home|house|villa|building|apartment|flat|office|property|place|project)s?\b)/gi,
   // "full house KNX" / "full villa automation": only "full" is the scope word, the property word after it must survive for the property lookup.
   /\bfull(?=\s+(?:home|house|villa|building|apartment|flat|office)s?\b)/gi, /\bfull\s+(?:automation|system)\b/gi, /\bfully\s+automated\b/gi,
-  /\b(?:home\s+)?automation\b/gi, /\bsmart\s*(?:home|house|villa|building|apartment|office|system|lighting)s?\b/gi,
+  /\b(?:home\s+)?automation\b/gi, /\bsmart\s*(?:home|house|villa|building|apartment|office|system|lighting)s?\b/gi, /\blighting\s+control\b/gi, /\bcurtains?\s+(?:motors?|control)\b/gi,
   // "smart home" in Arabic names the system, not a property: blank the whole phrase first.
   new RegExp(`(?<![${AR}])(?:ال)?(?:بيت|منزل|بيوت|منازل)\\s+(?:ال)?(?:ذكي|ذكية|ذكيه|سمارت)(?![${AR}])`, "g"), /سمارت\s*هوم/g,
   /كي\s*ان\s*اكس/g, ar("سمارت"), ar("ذكي|ذكية|ذكيه"), ar("أتمتة|اتمتة|اتمته|أتمته|اوتوميشن|أوتوميشن"), ar("كامل|كاملة|كامله|بالكامل", { suffix: "" }),
@@ -91,7 +103,7 @@ const PROPERTY_WORDS = [
 // A request for a quotation or a site visit ("price" / "how much" alone is not one).
 const REQUEST_WORDS = [
   // "proposal" only as something asked from us ("send me a proposal"), not "business proposal for collaboration"
-  /\bquot(?:e|es|ation|ations)\b/i, /\bestimate\b/i, /\bboq\b/i, /\b(?:send|share|need|want|prepare|give)\s+(?:me\s+|us\s+)?(?:an?\s+|the\s+|your\s+)?proposal\b/i,
+  /\bquot(?:e|es|ation|ations)\b/i, /\b(?:an?|send|need|want|get|give|free|rough|cost)\s+(?:me\s+)?(?:an?\s+)?(?:rough\s+|cost\s+|free\s+)?estimate\b/i, /\bboq\b/i, /\b(?:send|share|need|want|prepare|give)\s+(?:me\s+|us\s+)?(?:an?\s+|the\s+|your\s+)?proposal\b/i,
   /\bsite\s+(?:visit|survey|inspection)\b/i, /\bvisit\s+(?:the\s+|my\s+|our\s+)?(?:site|villa|house|home|project|property|apartment|building|office)\b/i,
   /عرض\s*(?:ال)?(?:سعر|أسعار|اسعار)/, /تسعير(?:ة|ه)?/, /معاينة|معاينه/, /زيار(?:ة|ه)\s*(?:ال|لل)?(?:موقع|ميدانية|فيلا|بيت|منزل|مشروع)/,
 ];
@@ -104,13 +116,26 @@ const REFUSAL = [
   /\b(?:wrong\s+number|by\s+mistake|unsubscribe|stop\s+(?:messaging|sending|contacting)|remove\s+me)\b/i,
   /(?:^|[^\u0621-\u064A])(?:لا|ما|مو|مش|ماني|لست|مب)\s*(?:أريد|اريد|نريد|أحتاج|احتاج|نحتاج|ابغى|أبغى|ابي|أبي|بدي|عايز|عاوز|محتاج|مهتم|ابا|أبا)/,
   /غير\s*مهتم|لا\s*شكرا|بالغلط|بالخطأ|بالخطا|رقم\s*(?:غلط|خطأ|خطا)/,
+  /(?:^|[^\u0621-\u064A])(?:مابي|مابغى|مابغي|ماابي|مانبي|مابا|ماريد|مااريد)(?:$|[^\u0621-\u064A])/, // Gulf "ما أبي" written as one word
+  /\b(?:have|has|got|there\s+is)\s+no\s+(?:villa|house|home|project|property|plans?|apartment)\b/i, /\bno\s+project\b/i, /\bjust\s+curious\b/i, /\b(?:by\s+accident|accidentally|wrong\s+person)\b/i, /\b(?:do\s*not|don['’`]?t|dont)\s+have\s+(?:an?|any)\s+(?:project|villa|house|home|property)\b/i, /\bnot\s+(?:building|renovating|constructing|the\s+owner)\b/i,
+  /\b(?:cancel|stop)\b[^.!?\n]*\b(?:request|order|enquiry|inquiry|messages?|appointment|visit)\b/i, /\bplease\s+(?:cancel|stop)\b/i, /\bno\s+(?:\w+\s+)?interest\b/i,
+  /\b(?:la2?|mesh|mish|mush|mo|mu)\s+(?:3ayez|3awez|3ayz|ayez|abi|aby|abgha|bade|baddi|me7tag|mehtag|mohtam)\b/i, /\bjust\s+(?:looking|browsing|checking)\b/i,
 ];
 // Looking for work: the whole conversation is not a customer.
 const JOB_SEEKER = [
   // "resume" alone is also a verb ("we will resume construction"): it counts only next to my / attached / sending.
   /\b(?:my|attached|attaching|sending)\s+(?:(?:you|my|the|an?|updated|latest|new|current|detailed)\s+){0,3}resume\b|\bresume\s+(?:attached|is\s+attached|for\s+your)\b/i,
-  /\b(?:cv|c\.v\.?|résumé|curriculum\s+vitae|vacanc(?:y|ies)|hiring|recruit\w*|internship|job\s+(?:opening|opportunit\w+|application)|apply(?:ing)?\s+for|looking\s+for\s+(?:a\s+|any\s+)?(?:job|work|position)|job\s+seeker|any\s+jobs?)\b/i,
-  /وظيف(?:ة|ه)|وظائف|سيرت?ي?\s*(?:ال)?ذاتي(?:ة|ه)|(?:ال)?سيرة\s*(?:ال)?ذاتية|توظيف|شاغر|ابحث\s+عن\s+(?:عمل|شغل)|أبحث\s+عن\s+(?:عمل|شغل)/,
+  /\b(?:cv|c\.v\.?|résumé|curriculum\s+vitae|vacanc(?:y|ies)|(?:are|r)\s+(?:you|u)\s+hiring|(?:you|u)\s+(?:guys\s+)?hiring|hiring\s*\?|recruit\w*|any\s+openings?|looking\s+for\s+(?:an?\s+|any\s+|new\s+|better\s+)?opportunit\w+|(?:with|have|having|has)\s+(?:\d+\+?\s+years?\s+)?(?:of\s+)?experience\s+in|openings?\s+(?:with|at|in)\s+(?:you|your|newme)|years?(?:\s+of)?\s+experience|3ayez\s+sho(?:8|gh)l|adawer\s+(?:3ala\s+)?sho(?:8|gh)l|internship|job\s+(?:opening|opportunit\w+|application)|apply(?:ing)?\s+for|looking\s+for\s+(?:a\s+|any\s+)?(?:job|work|position)|job\s+seeker|any\s+jobs?)\b/i,
+  /وظيف(?:ة|ه)|وظائف|سيرت?ي?\s*(?:ال)?ذاتي(?:ة|ه)|(?:ال)?سيرة\s*(?:ال)?ذاتية|توظيف|شاغر|ابحث\s+عن\s+(?:عمل|شغل)|أبحث\s+عن\s+(?:عمل|شغل)|فرص(?:ة|ه)?\s+عمل|(?:ابحث|أبحث)\s+عن\s+فرص|خبر(?:ة|ه|تي)\s+(?:في|ب)/,
+];
+// Selling to us or checking the market, in their own words: the whole conversation is not a customer (like a job seeker).
+const NOT_A_CUSTOMER = [
+  /\bwe\s+(?:are|r)\s+(?:an?\s+|the\s+)?(?:[\w-]+\s+){0,4}(?:manufacturer|supplier|factory|distributor|wholesaler|exporter|agency)\b/i, /\bfactory\s+price\b/i, /\bwe\s+(?:supply|manufacture|export|offer\s+our)\b/i,
+  /\b(?:send|share)\s+you\s+our\s+(?:catalog(?:ue)?|quotation|price\s*list|offer|company\s+profile)\b/i, /\bour\s+(?:catalog(?:ue)?|price\s*list)\s+and\s+quotation\b|\bour\s+catalog(?:ue)?\s+and\b/i,
+  /\bnot\s+for\s+(?:any|a)\s+project\b/i, /\b(?:checking|check)\s+(?:the\s+)?market\s+(?:rates?|prices?)\b/i, /\b(?:also|too)\s+in\s+(?:the\s+)?(?:home\s+automation|smart\s+home|same)\s+(?:field|business|industry|line)\b/i,
+  /\bcompare\s+with\s+ours\b/i, /\bsample\s+quotation\b/i,
+  // contacted us without meaning to
+  /\b(?:clicked|pressed|tapped|sent|messaged|texted)\s+(?:\w+\s+){0,2}by\s+(?:accident|mistake)\b|\baccidentally\b/i,
 ];
 // Only asks the price / asks something: an answer to "which community?" is not a question.
 const PRICE_QUESTION = [/\bhow\s+much\b/i, /\b(?:price|prices|pricing|cost|costs|rate|rates|budget)\b/i, /كم\s*(?:ال)?سعر|بكم|(?:ال)?(?:سعر|اسعار|أسعار|تكلفة|تكلفه)/];
@@ -121,6 +146,14 @@ const QUESTION_START = [/^\s*(?:where|what|when|how|why|who|which|can|could|do|d
 const ABOUT_US = [
   /\b(?:company|firm|profile|introduction|intro|portfolio|catalog(?:ue)?s?|brochures?|website|web\s*site|instagram|facebook|tiktok|youtube|linkedin|e-?mail|presentation|references?|reviews?|experience|services?|products?|brands?|warranty|showrooms?|branch(?:es)?|head\s*office|your\s+(?:office|location|address|shop|store)|yourselves|advertisement|about\s+(?:you|your|u|newme))\b/i,
   /(?:^|[^\u0621-\u064A])(?:و|ف)?(?:ال|لل|بال|ل|ب)?(?:شرك(?:ة|ه|ت)|مؤسس(?:ة|ه|ت)|بروفايل|ملف|تعريف|نبذ(?:ة|ه)|كتالوج|كتالوغ|بروشور|موقعكم|مكتبكم|مقركم|عنوانكم|فرعكم|فروعكم|عندكم|لديكم|معرض|معرضكم|انستقرام|انستغرام|انستا|فيسبوك|خدمات|منتجات|اعمال|أعمال|ضمان|اعلان|إعلان)(?:كم|ك|نا|كن)?(?:$|[^\u0621-\u064A])/,
+];
+// Where the customer is right now, or an acknowledgement of our address, is not where the project is
+// ("I'm in Abu Dhabi now for work", "Ok Al Quoz noted", "will pass by Al Quoz on Saturday").
+const NOT_PROJECT_PLACE = [
+  /\b(?:i\s*am|i['’`]?m|im|we\s*are|we['’`]?re)\s+(?:currently\s+|now\s+)?(?:in|at)\b.*\b(?:now|currently|for\s+work|travell?ing|on\s+vacation|until|till|this\s+week|these\s+days)\b/i,
+  /\b(?:outside|out\s+of|abroad|overseas)\b/i, /\bnot\s+(?:in\s+|from\s+)?(?:the\s+)?(?:uae|dubai|abu\s*dhabi|sharjah|ajman|emirates|al\s+ain)\b/i, /\b(?:hello|hi|greetings|regards)\s+from\b/i,
+  /\bnoted\b/i, /\b(?:pass\s+by|come\s+by|drop\s+by|visit\s+you|see\s+you|come\s+to\s+(?:you|your))\b/i,
+  /على\s+العين\s+و\s*(?:ال)?ر[أا]س/,
 ];
 // "are you ...?", "do you ...?", "can you ...?": a question put to us.
 const ASKS_US = /\b(?:you|your|yours|u|ur)\b|(?:^|[^\u0621-\u064A])(?:انتم|أنتم|انتو|انت|أنت)(?:$|[^\u0621-\u064A])/i;
@@ -138,6 +171,7 @@ const PART_BREAK = /([.!?؟\n,;،؛]+|\s+(?:but|however|though|instead|لكن|و
 const declines = (part) => REFUSAL.some((re) => re.test(part));
 // A refusal with no object of its own ("no longer need it", "not now", "not needed anymore") refers to what was said just before.
 const RETRACTS = /\b(?:it|that|this|them|one|anymore|any\s+more|any\s+longer|no\s+longer|not\s+now|not\s+(?:needed|required|necessary))\b|(?:^|[^\u0621-\u064A])(?:الآن|الان|حاليا|حالياً)(?:$|[^\u0621-\u064A])/i;
+const AFFIRMS = /\b(?:i|we)\s+(?:want|need|would\s+like|prefer)\b|\bplease\s+(?:send|share|quote)\b|(?<![\u0621-\u064A])(?:ابي|أبي|ابغى|أبغى|ابغي|اريد|أريد|نريد|بدي|عايز|عاوز|محتاج)(?![\u0621-\u064A])/gi;
 /** The typed text without the parts that decline. Text without any refusal comes back unchanged (spacing between messages matters to the need rule). */
 export function withoutRefusals(typed) {
   if (typeof typed !== "string") return "";
@@ -146,10 +180,16 @@ export function withoutRefusals(typed) {
   const drop = new Set();
   for (let i = 0; i < pieces.length; i += 2) {
     if (!declines(pieces[i])) continue;
+    // "I do not want wireless I want wired KNX for my villa", "ما ابي لاسلكي ابي سلكي": what follows the last "I want / I need /
+    // please send / ابي / أريد" is kept when that tail does not decline by itself.
+    const tailAt = [...pieces[i].matchAll(AFFIRMS)].map((m) => m.index).filter((at) => at > 0).pop();
+    if (tailAt !== undefined && !declines(pieces[i].slice(tailAt)) && !/^\s*(?:لا|ما|مو|مش)\s*$/.test(pieces[i].slice(Math.max(0, tailAt - 4), tailAt))) { pieces[i] = pieces[i].slice(tailAt); continue; }
     drop.add(i);
     // "... a quote but no longer need it" / "... a site visit but not now": a refusal that points back takes the part before it along
     // (same message only: a line break is a new message).
     if (i >= 2 && RETRACTS.test(pieces[i]) && !/\n/.test(pieces[i - 1])) drop.add(i - 2);
+    // "Quotation? No thanks": the refusal answers the question right before it (a short echo of our offer, same message)
+    if (i >= 2 && /[?؟]/.test(pieces[i - 1]) && !/\n/.test(pieces[i - 1]) && pieces[i - 2].trim().split(/\s+/).length <= 3) drop.add(i - 2);
   }
   let out = "";
   for (let i = 0; i < pieces.length; i += 2) {
@@ -160,7 +200,7 @@ export function withoutRefusals(typed) {
 }
 /** True when the customer is looking for a job, not for a project. */
 export function isJobSeekerText(typed) {
-  return typeof typed === "string" && JOB_SEEKER.some((re) => re.test(typed));
+  return typeof typed === "string" && (JOB_SEEKER.some((re) => re.test(typed)) || NOT_A_CUSTOMER.some((re) => re.test(typed)));
 }
 
 /**
@@ -178,9 +218,14 @@ export function isPlaceText(typed) {
     // is the question), but an address is often written with commas ("villa 12, street 4, Al Barsha"), so any clause may carry it.
     const clauses = pieces[i].split(/[,،]+/).filter((c) => c.trim());
     for (const [n, clause] of clauses.entries()) {
-      if (PRICE_QUESTION.some((re) => re.test(clause)) || ABOUT_US.some((re) => re.test(clause))) continue;
+      // "i need your services for my villa in Mirdif": a clause about the customer's own property is not "about us"
+      const own = /\bmy\s+(?:new\s+)?(?:villa|house|home|project|apartment|building|property|plot|site|land|townhouse)\b|(?:فيلتي|بيتي|منزلي|مشروعي|ارضي|أرضي|شقتي)/i.test(clause);
+      if (PRICE_QUESTION.some((re) => re.test(clause)) || (!own && ABOUT_US.some((re) => re.test(clause)))) continue;
       const question = QUESTION_START.some((re) => re.test(clause)) || (asked && n === clauses.length - 1);
       if (question && ASKS_US.test(clause)) continue;
+      // A question in a message that is about us ("Where is your showroom? Al Quoz or Sheikh Zayed Road?") names our place, not the project's.
+      if (asked && n === clauses.length - 1 && ABOUT_US.some((re) => re.test(kept))) continue;
+      if (NOT_PROJECT_PLACE.some((re) => re.test(clause))) continue;
       if (namesUaePlace(clause) || PLACE_CUES.some((re) => re.test(clause))) return true;
     }
   }
@@ -193,8 +238,10 @@ export function stripPrefill(text, templates = []) {
   const normalize = (v) => v.toLowerCase().replace(/\s+/g, " ").trim();
   const known = new Set(templates.filter((t) => typeof t === "string" && t.trim()).map(normalize));
   // The pre-filled message is one sentence ending in "(Ref XX)": drop everything up to and including that code, keep what follows.
-  let rest = text.replace(/^[^\n]*?\(\s*ref\s*[A-Za-z0-9]{1,8}\s*\)[.!]?/gim, " ");
+  // The known sentence goes first, with its own code, so words the customer typed in front of it on the same line are kept.
+  let rest = text;
   for (const re of PREFILL_SENTENCES) rest = rest.replace(re, " ");
+  rest = rest.replace(/^[^\n]*?\(\s*ref\s*[A-Za-z0-9]{1,8}\s*\)[.!]?/gim, " ");
   const kept = rest.split(/\n+/).filter((part) => !known.has(normalize(part)));
   let joined = kept.join(" ").replace(/[ \t]+/g, " ").trim();
   if (known.has(normalize(joined))) joined = "";
@@ -207,8 +254,12 @@ const isInbound = (m) => m && m.direction === "inbound";
 export function isStageAnswer(message) {
   if (!isInbound(message)) return false;
   if (message.message_type === "interactive" || message.message_type === "button") {
-    // The only interactive message the auto-reply sends is the stage list, so any list/button answer counts as the stage answer.
-    return true;
+    // The stage list is the only interactive message the auto-reply sends today. A stored answer must still read like a stage (its
+    // [stage_...] id, a stage word, or "Other"), so a button of some later template ("Stop promotions") is not taken for one.
+    // An answer stored without a body (older rows) keeps counting.
+    const answer = typeof message.body === "string" ? message.body.replace(/[\u064B-\u0652\u0640]/g, "").trim() : "";
+    if (!answer) return true;
+    return STAGE_ID.test(answer) || STAGE_WORDS.some((re) => re.test(answer)) || SHORT_STAGE.test(answer) || /\bother\b|أخرى|اخرى|غير\s*ذلك/i.test(answer);
   }
   const body = typeof message.body === "string" ? message.body : "";
   if (message.message_type !== "text" || !body) return false;
@@ -216,7 +267,9 @@ export function isStageAnswer(message) {
   const typed = stripPrefill(body);
   if (!typed) return false;
   if (STAGE_ID.test(typed)) return true;
-  return STAGE_WORDS.some((re) => re.test(typed));
+  const plain = typed.replace(/[\u064B-\u0652\u0640]/g, ""); // "الإنشــاء", "الشّامخة": no stretching sign, no vowel marks
+  if (STAGE_WORDS.some((re) => re.test(plain))) return true;
+  return SHORT_STAGE.test(plain) && plain.trim().split(/[\s,.;:!\-–—]+/).filter(Boolean).length <= 3;
 }
 
 /** Typed text of a customer's message after removing the pre-filled sentence (empty for non-text messages). */
@@ -225,13 +278,17 @@ export function handwrittenText(message, templates = []) {
   return stripPrefill(message.body, templates);
 }
 
+const NOT_A_REQUEST = /\b(?:already|got|received|have\s+(?:an?|the|your)|had|your|their|his|her|last\s+(?:year|time|month|week)|(?:an)?other\s+compan\w+|too\s+(?:expensive|high)|was|were)\b/i;
 /** True when hand-typed text (pre-filled sentence already removed) states a concrete project need. */
 export function hasExplicitProjectNeed(text) {
   if (typeof text !== "string" || !text.trim() || isJobSeekerText(text)) return false;
   const typed = withoutRefusals(text); // "I don't need a quotation" is not a request for one
   if (!typed.trim()) return false;
-  if (REQUEST_WORDS.some((re) => re.test(typed))) return true;
-  let rest = typed; let scope = false;
+  // A request is judged sentence by sentence: "Already got a quotation from another company", "Your quotation was too expensive" are
+  // about a quotation that exists, not a request for one.
+  if (typed.split(/[.!?؟;؛]+/).some((part) => REQUEST_WORDS.some((re) => re.test(part)) && !NOT_A_REQUEST.test(part))) return true;
+  // "your office", "your showroom building": our property, not the customer's
+  let rest = typed.replace(/\b(?:your|ur)\s+(?:\w+\s+)?(?:office|building|villa|house|home|apartment)s?\b/gi, " "); let scope = false;
   for (const re of SCOPE_WORDS) rest = rest.replace(re, () => { scope = true; return " "; });
   return scope && PROPERTY_WORDS.some((re) => { re.lastIndex = 0; return re.test(rest); });
 }
@@ -302,6 +359,8 @@ export function decideLeadSubmitted({ sales = null, qualification = null } = {})
  */
 export function planQualifiedSend({ eventName, createdAtMs, eventTimeSec, nowMs, qualification }) {
   if (!GATED_EVENTS.includes(eventName)) return "send";
+  // Meta takes a click time of at most 7 days: past that even an allowed event cannot be sent, so it is parked instead of failing forever.
+  if (Number.isFinite(eventTimeSec) && nowMs / 1000 - eventTimeSec >= UNQUALIFIED_EXPIRY_SECONDS) return "skip";
   if (qualification?.qualified === true || qualification?.send === true) return "send";
   if (Number.isFinite(createdAtMs) && nowMs - createdAtMs >= UNQUALIFIED_EXPIRY_SECONDS * 1000) return "skip";
   if (Number.isFinite(eventTimeSec) && nowMs / 1000 - eventTimeSec >= UNQUALIFIED_EXPIRY_SECONDS) return "skip";

@@ -721,3 +721,122 @@ test("sender: a long conversation is judged on its latest messages; sales feedba
   await s.run(NOW + 40 * MIN);
   assert.equal(s.sent.length, 1);
 });
+
+// ---- 12-22 adversarial corpus (fixes/ig-launch-1222/ADVERSARIAL-CORPUS.json in the ops folder): the conversations the program got
+// wrong, inputs unchanged. No sales feedback in any of them, so the customer's words decide. ----
+test("corpus: real projects that were held now qualify (Arabizi, Arabic variants, short names, words before the pre-filled sentence)", async () => {
+  const T = (body) => ["text", body];
+  const cases = [
+    ["R03", [T("salam, el villa lessa ta7t el insha2 fi 3ajman")]],
+    ["R11", [T("房子在阿治曼"), ["interactive", "Under construction"], T("谢谢")]],
+    ["R46", [["interactive", "Design stage"], T("Ranches 3")]],
+    ["R47", [["interactive", "Under construction"], T("دبی")]],
+    ["R48", [T("الفيلا حاليا تشطيب"), T("الخوانيج")]],
+    ["R51", [T("We are hiring a contractor this month for our new villa. I need full wired KNX for the whole house, please send a quotation.")]],
+    ["A01", [T("marhaba, b3dna bl tasmeem lessa"), T("el villa b shar8a, mante2et el ra7maniya")]],
+    ["A02", [T("السلام عليكم الفيلا في مرحله التشطيب"), T("البرشا جنوب ٣")]],
+    ["A03", [T("تحت الإنشــاء"), T("الشّامخة، ابوظبي")]],
+    ["A04", [T("hala2 3am n3ammer el villa bl khawaneej 2, bt5allas ba3d 6 shhour")]],
+  ];
+  for (const [id, steps] of cases) assert.equal(await sentCount(steps), 1, id);
+  // R53: the need typed in front of the pre-filled sentence, on the same line
+  const s = scenario([msg(NOW - 60_000, "text", "Salam, I need a KNX quotation for my new villa in Al Barsha South. Hi NewMe, I'd like to know more about smart home for my villa. (Ref IB)")]);
+  await s.run(NOW); assert.equal(s.sent.length, 1, "R53");
+  assert.equal(stripPrefill("Hi NewMe, I'd like to know more about smart home for my villa. (Ref IB)"), "");
+  assert.equal(stripPrefill("Hello! Can I get more info on this? (Ref IB)"), ""); // an unknown pre-filled wording still goes by its code
+});
+test("corpus: conversations that are not a project no longer qualify (our address, where the customer is, trade and suppliers, job seekers, refusals)", async () => {
+  const T = (body) => ["text", body];
+  const cases = [
+    ["R07", [["interactive", "Under construction"], T("I'm in Abu Dhabi now for work, call me after 6 pm")]],
+    ["R08", [["interactive", "Renovation"], T("Where is your showroom? Al Quoz or Sheikh Zayed Road?"), T("ok I'll pass by Saturday inshallah")]],
+    ["R19", [["interactive", "Moved in"], T("Where is your showroom? Al Quoz or Sheikh Zayed Road side? What time you open on Friday?"), T("Send location pin and company profile pls, also trade license copy"), T("Ok Al Quoz noted. Will pass by Saturday inshallah")]],
+    ["R22", [T("Hi dear, I'm also in home automation field here in Sharjah. Which KNX brand you install, ABB or Schneider?"), T("What is your rate per point for full villa wired system? Not for any project, just checking market rates."), T("Can you send sample quotation of any villa you did so I compare with ours")]],
+    ["R44", [T("دبي"), T("انشاء الله بكرة اتصل فيكم")]],
+    ["R49", [T("Hello dear, we are a KNX panel manufacturer from Shenzhen. We supply switches for villa projects at factory price."), T("Can I send you our catalog and quotation?")]],
+    ["R50", [T("Good morning sir. I am a KNX programmer with 6 years experience in villa and building automation projects in UAE. Any opening with you?")]],
+    ["R52", [T("Quotation? No thanks, just looking around."), T("لا مابي عرض سعر الحين، شكرا")]],
+    ["R54", [T("Can you send me your company profile?"), T("Where is your office?"), T("Are you a certified KNX partner?")]],
+    ["A08", [["interactive", "Renovation"], T("على العين والراس اخوي"), T("بس الحين مشغول اوصل بنتي بالروضة، بكلمكم بعدين")]],
+  ];
+  for (const [id, steps] of cases) assert.equal(await sentCount(steps), 0, id);
+  // the same names still count when they are said about the project
+  assert.equal(await sentCount([STAGE, T("الفيلا في العين")]), 1);
+  assert.equal(await sentCount([STAGE, T("العين")]), 1);
+  assert.equal(await sentCount([STAGE, T("Al Quoz")]), 1);
+  assert.equal(await sentCount([STAGE, T("My villa is in Abu Dhabi")]), 1);
+});
+test("corpus (white-box review): everyday sentences that carried a stage, scope or request word no longer qualify", async () => {
+  const T = (body) => ["text", body];
+  const cases = [
+    ["W01", [T("Hello from Dubai, nice design!")]],
+    ["W02", [T("I'm at home the whole day, you can call anytime")]],
+    ["W03", [T("I am an electrician with experience in KNX villa projects, looking for opportunities")]],
+    ["W04", [T("أبحث عن فرصة عمل في دبي، خبرة في أنظمة البيت الذكي للفلل")]],
+    ["W05", [T("I have no villa, just curious about KNX")]],
+    ["W06", [STAGE, T("No project, I live outside UAE, not Dubai")]],
+    ["W08", [T("I want to cancel my request for villa automation")]],
+    ["W12", [T("Can you estimate the cost?")]],
+    ["x1", [T("Whole day I am at office, call after 6")]],
+    ["x2", [T("I am an interior design student in Ajman")]],
+    ["x3", [T("We do construction work in Dubai if you need")]],
+    ["x4", [T("Already got quotation from another company")]],
+    ["x5", [T("Your quotation was too expensive last year")]],
+    ["x6", [T("Please stop, I am not the owner of any villa and have no automation interest")]],
+    ["x7", [STAGE, T("Sorry I clicked by accident, I am in Dubai")]],
+    ["x8", [["interactive", "Stop promotions"], T("Dubai")]],   // a button of some other template is not the stage answer
+  ];
+  for (const [id, steps] of cases) assert.equal(await sentCount(steps), 0, id);
+  // W07: the pre-filled sentence with a word changed and no Ref code is still not the customer's own words
+  for (const body of ["Hi NewMe, I'd like to know about smart home for my villa", "Hi NewMe, I'd like to know more about smart homes for my villa", "Hi NewMe, I'd like to know more about smart home for my home"]) {
+    const s = scenario([msg(NOW - 60_000, "text", body)]);
+    await s.run(NOW); assert.equal(s.sent.length, 0, body);
+  }
+});
+test("corpus (white-box review): real needs that were dropped now qualify", async () => {
+  const T = (body) => ["text", body];
+  const cases = [
+    ["W09", [T("I do not want wireless I want wired KNX for my villa")]],
+    ["W10", [T("ما ابي لاسلكي ابي سلكي KNX للفيلا")]],
+    ["W11", [STAGE, T("Al Warqaa 3")]],
+    ["W13", [STAGE, T("i need your services for my villa in Mirdif")]],
+    ["A05", [T("فيلا في JVC مرحلة design")]],
+    ["y1", [T("Don't call me please send quotation on WhatsApp")]],
+    ["y2", [T("انا ساكن في الفيلا في مردف")]],
+    ["y3", [STAGE, T("Al Awir")]],
+    ["y4", [["text", "Design"], T("JVC")]],                    // the stage typed as a one-word answer
+    ["y5", [T("I need lighting control and curtain motors for my new villa")]],
+  ];
+  for (const [id, steps] of cases) assert.equal(await sentCount(steps), 1, id);
+});
+test("sender (white-box review): past the click-time window nothing is sent or left to alert; failed rows are parked; invalid leads' QualifiedLead waits", async () => {
+  // W15: sales say valid between day 7 and the next run -> parked, not review_required
+  const late = scenario();
+  await late.run(NOW + 6 * 86400_000);
+  late.sales({ quality: "good" });
+  const r = await late.run(NOW + 7 * 86400_000 + MIN);
+  assert.equal(r.review_required, 0); assert.equal(r.skipped_unqualified, 1); assert.equal(r.sales_valid, 0);
+  assert.equal(late.sent.length, 0); assert.equal(late.event().status, "pending"); assert.equal(late.event().attempts, 5);
+  assert.equal((await late.run(NOW + 8 * 86400_000)).review_pending, 0);
+  assert.equal(planQualifiedSend({ eventName: "LeadSubmitted", createdAtMs: NOW, eventTimeSec: NOW / 1000 - 8 * 86400, nowMs: NOW, qualification: { send: true } }), "skip");
+  assert.equal(planQualifiedSend({ eventName: "QualifiedLead", createdAtMs: NOW, eventTimeSec: NOW / 1000 - 8 * 86400, nowMs: NOW, qualification: null }), "send"); // other events unchanged
+  // an event whose earlier send failed, sales say invalid: held, then parked on day 7 as pending with the reason (6); no exhausted alert
+  const db = memoryDb({ events: [ev({ status: "failed", attempts: 2 })], messages: [] });
+  db.tables.leads[0].quality = "fake";
+  const run = (at) => sendWhatsAppCapiEvents(db, { execute: true, send: async () => { throw new Error("must not send"); }, clock: () => at });
+  assert.equal((await run(NOW + 5 * MIN)).held_sales_invalid, 1);
+  const parked = await run(NOW + 8 * 86400_000);
+  assert.equal(parked.skipped_sales_invalid, 1); assert.equal(db.tables.whatsapp_capi_events[0].status, "pending"); assert.equal(db.tables.whatsapp_capi_events[0].attempts, 6);
+  const after = await run(NOW + 9 * 86400_000);
+  assert.equal(after.exhausted, 0); assert.equal(after.held_unqualified, 0);
+  // QualifiedLead of a lead sales rated fake / job seeker / duplicate / poor is not sent; an unreadable rating waits
+  for (const quality of ["poor", "fake", "job_seeker", "duplicate"]) {
+    const q2 = memoryDb({ events: [ev({ event_name: "QualifiedLead" })], messages: [] });
+    q2.tables.leads[0].quality = quality; const out = [];
+    const s2 = await sendWhatsAppCapiEvents(q2, { execute: true, send: async (p) => { out.push(p); }, clock: () => NOW });
+    assert.equal(s2.skipped_rated_bad, 1, quality); assert.equal(out.length, 0, quality);
+  }
+  const unread = memoryDb({ events: [ev({ event_name: "QualifiedLead" })], messages: [], failLeads: true }); const out = [];
+  const s3 = await sendWhatsAppCapiEvents(unread, { execute: true, send: async (p) => { out.push(p); }, clock: () => NOW });
+  assert.equal(s3.busy, 1); assert.equal(out.length, 0);
+});

@@ -21,15 +21,30 @@ const clip = (value, max) => {
 const MEDIA_TYPES = new Set(["image", "video", "audio", "document", "sticker", "location", "contacts"]);
 export const MAX_MESSAGE_BODY = 4096;
 
-/** The text of a text message, control characters removed (line breaks and tabs kept), at most 4096 characters. */
+const clean = (value) => String(value).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "").trim();
+
+/**
+ * The text of a text message, control characters removed (line breaks and tabs kept), at most 4096 characters.
+ * A customer's answer to a list/button message (interactive list_reply / button_reply, or a template quick-reply button)
+ * is kept as "<title> [<id>]" so the stage choice (stage_design ...) can be read back; this is the customer's own choice, not free text.
+ */
 export function messageBody(message) {
-  if (message?.type !== "text" || typeof message?.text?.body !== "string") return null;
-  const text = message.text.body.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "").trim();
+  let text = null;
+  if (message?.type === "text" && typeof message?.text?.body === "string") text = clean(message.text.body);
+  else if (message?.type === "interactive") {
+    const reply = message.interactive?.list_reply ?? message.interactive?.button_reply;
+    if (reply && typeof reply === "object") {
+      const title = typeof reply.title === "string" ? clean(reply.title).slice(0, 200) : "";
+      const id = typeof reply.id === "string" && /^[A-Za-z0-9_.:-]{1,200}$/.test(reply.id) ? reply.id : "";
+      text = [title, id ? `[${id}]` : ""].filter(Boolean).join(" ");
+    }
+  } else if (message?.type === "button" && typeof message?.button?.text === "string") text = clean(message.button.text).slice(0, 200);
   return text ? text.slice(0, MAX_MESSAGE_BODY) : null;
 }
 
 /** text = body kept, media = marker only, other = marker only (reactions, buttons, orders and so on). */
-export function messageBodyKind(type) {
+export function messageBodyKind(type, body) {
+  if ((type === "interactive" || type === "button") && typeof body === "string" && body) return "text";
   return type === "text" ? "text" : MEDIA_TYPES.has(type) ? "media" : "other";
 }
 
@@ -119,7 +134,7 @@ export function extractWhatsAppAdEvents(payload, channels, now = Date.now()) {
           message_id: message.id,
           message_type: message.type,
           body,
-          body_kind: messageBodyKind(message.type),
+          body_kind: messageBodyKind(message.type, body),
           occurred_at: new Date(time).toISOString(),
           profile_name: inbound ? names.get(customer) ?? null : null,
           referral,

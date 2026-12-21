@@ -51,8 +51,8 @@ test("the backfill fills empty values only, from live inbound referrals", () => 
 
 test("the release plumbing names the migration last and CI runs its database test", () => {
   const manifest = JSON.parse(read("infra/release/release-manifest.json"));
-  assert.equal(manifest.deferred_contract.at(-1).file, FILE);
-  assert.equal(manifest.posture.deferred_contract.predicates.at(-1).name, "s54-whatsapp-ad-id-without-click");
+  assert.equal(manifest.deferred_contract.at(-2).file, FILE); // followed by the 2026-12-21 CAPI status check (no predicate)
+  assert.equal(manifest.posture.deferred_contract.predicates.at(-2).name, "s54-whatsapp-ad-id-without-click");
   assert.match(read(".github/workflows/ci.yml"), /tests\/database\/s54-whatsapp-ad-id\.sql/);
   const dbTest = read("tests/database/s54-whatsapp-ad-id.sql");
   for (const marker of ["a-first-click-still-wins", "b-conversation-keeps-the-ad-id-without-a-click", "b-lead-has-the-ad-id-and-no-meta-event",

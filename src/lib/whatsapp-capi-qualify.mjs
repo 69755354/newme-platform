@@ -1,17 +1,28 @@
-// "Qualified only" gate for the WhatsApp CAPI LeadSubmitted event (Sam 2026-12-21).
-// Pure functions: no database access, shared by scripts/whatsapp-capi-send.mjs and node:test.
+// "Qualified only" gate for the WhatsApp CAPI LeadSubmitted event (Sam 2026-12-21; corrected 2026-12-22 after the review's
+// counter-examples). Pure functions: no database access, shared by scripts/whatsapp-capi-send.mjs and node:test.
 //
 // A LeadSubmitted event is sent only when ANY of these holds for the customer's (inbound) messages:
 //   1. place + stage: the customer answered the construction-stage question (list/button option stage_* or the words
-//      design / construction / renovation / moved in, English or Arabic) AND hand-typed at least 8 more characters
-//      (the place) once the pre-filled ad sentence is removed;
-//   2. drawings: the customer sent an image or a document;
+//      design / construction / renovation / moved in, English or Arabic) AND typed where the project is. A typed text is a
+//      place when it names a UAE emirate, city or community from src/lib/uae-places.mjs (any length: "JVC", "Mirdif", "دبي"),
+//      or carries an address word (plot, street, phase, tower, منطقة, شارع ...), or - for names the list does not know -
+//      still has 8 or more characters once greetings, thanks, price questions and other everyday words are removed.
+//      A question, a greeting, "thank you", "how much?" or a refusal is never a place. A place without a stage answer never
+//      qualifies by itself.
+//   2. drawings: the customer sent an image or a document AND the conversation shows it belongs to a project: a stage
+//      answer, or typed project text (a property word, a system/scope word, a drawing word such as "floor plan" / "مخطط",
+//      or a place). An attachment alone is not a drawing. (File names and captions are not stored, so they cannot be used.)
 //   3. explicit project need, in the hand-typed text with the pre-filled ad sentence removed:
 //      a property word (villa, house, apartment, building, office, فيلا ...) together with a system/scope word
 //      (KNX, wired, whole, full home, automation, smart home, سمارت ...), or a request for a quotation or a site visit.
+//      Sentences that decline ("I don't need a quotation", "not interested", "لا أريد") are left out before this is judged;
+//      "price" / "how much" alone is not a request.
+// A conversation in which the customer is looking for a job (CV, vacancy, وظيفة ...) never qualifies.
 // The sales rating is deliberately NOT part of this gate (it drives the separate QualifiedLead event only).
 // Otherwise the event stays pending and is judged again on every run with the latest messages; once it is 7 days old
 // it is parked (reported as skipped_unqualified; see the sender).
+
+import { hasUaePlace, normalizePlaceText } from "./uae-places.mjs";
 
 export const QUALIFY_MIN_TEXT_CHARS = 8;
 export const UNQUALIFIED_EXPIRY_SECONDS = 7 * 86_400;
@@ -30,8 +41,8 @@ const FORM_HANDOFF = /\bfull\s+name\s*:/i;
 const STAGE_ID = /\bstage_(design|construction|renovation|moved_in|other)\b/i;
 // Titles of the list/button options and free-typed equivalents. "other" is only accepted through its option id/title.
 const STAGE_WORDS = [
-  /design(?:\s*stage)?/i, /under\s*construction/i, /construction/i, /can\s*wire/i, /renovat\w*/i, /refurb\w*/i,
-  /moved\s*in/i, /already\s*(?:live|living)/i, /adding\s*features/i,
+  /\bdesign(?:ing)?(?:\s*stage)?\b/i, /\bunder\s*construction\b/i, /\bconstruction\b/i, /\bcan\s*wire\b/i, /\brenovat\w*/i, /\brefurb\w*/i,
+  /\bmoved\s*in\b/i, /\balready\s*(?:live|living)\b/i, /\badding\s*features\b/i,
   // Longest phrase first: the place text is what is left after these are removed, so a whole stage phrase must go in one piece.
   /(?:في\s*)?مرحلة\s*(?:ال)?(?:تصميم|إنشاء|انشاء|بناء|تجديد|ترميم)/, /(?:قيد|تحت)\s*(?:الإنشاء|الانشاء|البناء|التجديد|الترميم)/,
   /(?:ال)?تصميم/, /(?:ال)?(?:إنشاء|انشاء)/, /(?:ال)?(?:تجديد|ترميم)/,
@@ -62,6 +73,79 @@ const REQUEST_WORDS = [
   /\bquot(?:e|es|ation|ations)\b/i, /\bestimate\b/i, /\bboq\b/i, /\bproposal\b/i,
   /\bsite\s+(?:visit|survey|inspection)\b/i, /\bvisit\s+(?:the\s+|my\s+|our\s+)?(?:site|villa|house|home|project|property|apartment|building|office)\b/i,
   /عرض\s*(?:ال)?(?:سعر|أسعار|اسعار)/, /تسعير(?:ة|ه)?/, /معاينة|معاينه/, /زيار(?:ة|ه)\s*(?:ال|لل)?(?:موقع|ميدانية|فيلا|بيت|منزل|مشروع)/,
+];
+
+// ---- what is never a place, a drawing or a need ----
+// A sentence that declines. Judged per sentence (split on . ! ? , ; and line breaks), so "No, it is a new villa in JVC" keeps its second half.
+const REFUSAL = [
+  /\b(?:do\s*not|don['’`]?t|dont|does\s*not|doesn['’`]?t|did\s*not|didn['’`]?t|no\s+longer|never|not)\s+(?:\w+\s+){0,3}?(?:need|want|interested|require|looking|like|send|quot\w*|visit|call|contact)\b/i,
+  /\bno\s+(?:need|thanks|thank\s+you|quot\w*|visit|interest)\b/i, /\bnot\s+(?:now|needed|required|necessary|for\s+me)\b/i,
+  /\b(?:wrong\s+number|by\s+mistake|unsubscribe|stop\s+(?:messaging|sending|contacting)|remove\s+me)\b/i,
+  /(?:^|[^\u0621-\u064A])(?:لا|ما|مو|مش|ماني|لست|مب)\s*(?:أريد|اريد|نريد|أحتاج|احتاج|نحتاج|ابغى|أبغى|ابي|أبي|بدي|عايز|عاوز|محتاج|مهتم|ابا|أبا)/,
+  /غير\s*مهتم|لا\s*شكرا|بالغلط|بالخطأ|بالخطا|رقم\s*(?:غلط|خطأ|خطا)/,
+];
+// Looking for work: the whole conversation is not a customer.
+const JOB_SEEKER = [
+  /\b(?:cv|c\.v\.?|resume|résumé|curriculum\s+vitae|vacanc(?:y|ies)|hiring|recruit\w*|internship|job\s+(?:opening|opportunit\w+|application)|apply(?:ing)?\s+for|looking\s+for\s+(?:a\s+|any\s+)?(?:job|work|position)|job\s+seeker|any\s+jobs?)\b/i,
+  /وظيف(?:ة|ه)|وظائف|سيرت?ي?\s*(?:ال)?ذاتي(?:ة|ه)|(?:ال)?سيرة\s*(?:ال)?ذاتية|توظيف|شاغر|ابحث\s+عن\s+(?:عمل|شغل)|أبحث\s+عن\s+(?:عمل|شغل)/,
+];
+// Only asks the price / asks something: an answer to "which community?" is not a question.
+const PRICE_QUESTION = [/\bhow\s+much\b/i, /\b(?:price|prices|pricing|cost|costs|rate|rates|budget)\b/i, /كم\s*(?:ال)?سعر|بكم|(?:ال)?(?:سعر|اسعار|أسعار|تكلفة|تكلفه)/];
+const QUESTION_MARK = /[?؟]/;
+const QUESTION_START = [/^\s*(?:where|what|when|how|why|who|which|can|could|do|does|is|are|will|would)\b/i, /(?:^|\s)(?:اين|أين|وين|متى|كيف|هل|شو|ايش|إيش|ليش|لماذا|ماذا)(?:\s|$)/];
+// Address words: a text carrying one is a place even when the community is not in the list.
+const PLACE_CUES = [
+  /\b(?:plot|street|st\.|road|rd\.|phase|block|tower|cluster|sector|district|community|compound|zone)\b/i, /\bvilla\s*(?:no\.?|number|#)?\s*\d+/i,
+  /(?:^|[^\u0621-\u064A])(?:منطق(?:ة|ه)|شارع|حي|قطع(?:ة|ه)|مجمع|برج|مخطط\s*رقم|بلوك)(?:$|[^\u0621-\u064A])/,
+];
+// Everyday words that are never part of a place name. What is left of a typed text after these (and the stage words) are
+// removed is taken as an unknown place name when it is long enough.
+const EVERYDAY = new Set((
+  "hi hello hey hii helo dear sir madam mr mrs good morning afternoon evening night thanks thank you thx ty tnx ok okay okey k yes no yeah yep yup nope sure fine great nice cool perfect " +
+  "please pls plz kindly i im me my mine we us our you your yours u ur it its is am are was were be been the a an and or but so to for of in on at by with from about this that these those there here " +
+  "want wanna need like would will shall can could may do does did done have has had know more less info information details detail send sent share call called contact number phone " +
+  "price prices pricing cost costs much many how what when where which who why quote quotation quotations offer offers catalog catalogue brochure brochures " +
+  "smart home homes house villa villas apartment flat system systems automation knx wired wireless zigbee wifi panel panels switch switches lighting light lights curtain curtains " +
+  "project projects new just got get keys key interested interest looking look tell let any some all not now later today tomorrow soon time visit showroom location address " +
+  "whatsapp message messages msg reply waiting wait still too also very really only one two three first asap as possible sorry noted welcome bye see check checking " +
+  "photo photos picture pictures pic image images file files pdf attached attachment video videos " +
+  "مرحبا مرحبه السلام سلام عليكم وعليكم اهلا هلا هاي شكرا مشكور مشكورين تمام تم اوكي اوك نعم لا اي ايوه ايه كم السعر سعر الاسعار اسعار بكم ابغي ابغا ابي اريد نريد احتاج بدي ممكن لو سمحت " +
+  "من فضلك تفاصيل التفاصيل معلومات ارسل ارسلوا ابعث اتصل اتصلوا رقم بيت البيت ذكي الذكي سمارت هوم نظام النظام فيلا الفيلا شقه منزل انا عندي في علي عن هل ما هذا هذه الله يعطيك يعطيكم العافيه " +
+  "صباح مساء الخير النور ورحمه وبركاته حياك حياكم ان شاء باذن جزاك خير صوره صور ملف"
+).split(/\s+/).map((w) => normalizePlaceText(w)).filter(Boolean));
+
+const sentences = (typed) => String(typed).split(/[.!?؟\n,;،؛]+/).map((part) => part.trim()).filter(Boolean);
+const declines = (part) => REFUSAL.some((re) => re.test(part));
+/** The typed text without the sentences that decline. */
+export function withoutRefusals(typed) {
+  if (typeof typed !== "string") return "";
+  return sentences(typed).filter((part) => !declines(part)).join(" , ");
+}
+/** True when the customer is looking for a job, not for a project. */
+export function isJobSeekerText(typed) {
+  return typeof typed === "string" && JOB_SEEKER.some((re) => re.test(typed));
+}
+
+/**
+ * True when a typed text (pre-filled sentence and stage words already removed) says where the project is.
+ * A known UAE place name of any length, an address word, or an unknown name of 8+ characters; never a refusal, a question about
+ * the price, a greeting or thanks.
+ */
+export function isPlaceText(typed) {
+  if (typeof typed !== "string" || !typed.trim() || isJobSeekerText(typed)) return false;
+  const kept = withoutRefusals(typed);
+  if (!kept.trim()) return false;
+  if (hasUaePlace(kept)) return true;
+  if (QUESTION_MARK.test(typed) || QUESTION_START.some((re) => re.test(kept)) || PRICE_QUESTION.some((re) => re.test(kept))) return false;
+  if (PLACE_CUES.some((re) => re.test(kept))) return true;
+  const left = normalizePlaceText(kept).split(" ").filter((word) => word && !EVERYDAY.has(word) && !/^\d+$/.test(word));
+  return left.join(" ").length >= QUALIFY_MIN_TEXT_CHARS;
+}
+
+// Words that tie an attachment to a project (rule 2), besides property / scope words and place names.
+const DRAWING_WORDS = [
+  /\b(?:floor\s*plans?|plans?|drawings?|layouts?|blueprints?|autocad|dwg|elevations?|boq|site\s+(?:photo|picture|pic)s?)\b/i,
+  /مخطط|مخططات|خريط(?:ة|ه)|خرائط|رسومات|المخطط/,
 ];
 
 /** Strip what the customer did not type: the ad's pre-filled sentence (with or without its "(Ref XX)" code), Meta's form hand-off message, and known templates. */
@@ -103,39 +187,55 @@ export function handwrittenText(message, templates = []) {
 }
 
 /** True when hand-typed text (pre-filled sentence already removed) states a concrete project need. */
-export function hasExplicitProjectNeed(typed) {
-  if (typeof typed !== "string" || !typed.trim()) return false;
+export function hasExplicitProjectNeed(text) {
+  if (typeof text !== "string" || !text.trim() || isJobSeekerText(text)) return false;
+  const typed = withoutRefusals(text); // "I don't need a quotation" is not a request for one
+  if (!typed.trim()) return false;
   if (REQUEST_WORDS.some((re) => re.test(typed))) return true;
   let rest = typed; let scope = false;
   for (const re of SCOPE_WORDS) rest = rest.replace(re, () => { scope = true; return " "; });
   return scope && PROPERTY_WORDS.some((re) => { re.lastIndex = 0; return re.test(rest); });
 }
 
+/** True when typed text shows that an attachment belongs to a project: a property word, a system/scope word, a drawing word or a place. */
+export function hasProjectContext(text) {
+  if (typeof text !== "string" || !text.trim() || isJobSeekerText(text)) return false;
+  const typed = withoutRefusals(text);
+  if (!typed.trim()) return false;
+  const any = (list) => list.some((re) => { re.lastIndex = 0; return re.test(typed); });
+  return any(DRAWING_WORDS) || any(PROPERTY_WORDS) || any(SCOPE_WORDS) || hasUaePlace(typed);
+}
+
 /**
  * Decide whether a LeadSubmitted event is qualified.
  * messages: [{direction, message_type, body}] for the lead's conversation(s); templates: extra pre-filled sentences.
- * Returns { qualified, reason } where reason is stage_and_text | media | project_need | none.
+ * Returns { qualified, reason } where reason is stage_and_text | media (attachment with a stage answer or project text) | project_need | none.
  */
 export function evaluateLeadQualification({ messages = [], templates = [] } = {}) {
   const inbound = (messages || []).filter(isInbound);
-  if (inbound.some((m) => QUALIFYING_MEDIA_TYPES.includes(m.message_type))) return { qualified: true, reason: "media" };
+  const typedOf = new Map();
+  for (const m of inbound) { const typed = handwrittenText(m, templates); if (typed) typedOf.set(m, typed); }
+  const allTyped = [...typedOf.values()].join(" \n ");
+  if (isJobSeekerText(allTyped)) return { qualified: false, reason: "none" };
   const stageMessages = inbound.filter(isStageAnswer);
-  const typedParts = [];
-  for (const m of inbound) {
-    const typed = handwrittenText(m, templates);
-    if (!typed) continue;
-    typedParts.push(typed);
-    if (!stageMessages.length) continue;
-    if (stageMessages.includes(m)) {
-      // One message carrying both the stage and the place: the text left after the stage words must still be long enough.
-      let rest = typed;
-      for (const re of STAGE_WORDS) rest = rest.replace(new RegExp(re.source, `${re.flags.replace("g", "")}g`), " ");
-      rest = rest.replace(/\bstage_[a-z_]+\b/gi, " ").replace(/[\s,.;:!?\-–—،؛]+/g, " ").trim();
-      if (rest.length >= QUALIFY_MIN_TEXT_CHARS) return { qualified: true, reason: "stage_and_text" };
-    } else if (typed.length >= QUALIFY_MIN_TEXT_CHARS) return { qualified: true, reason: "stage_and_text" };
+  // Rule 2: an attachment counts as drawings only together with a stage answer or typed project text.
+  if (inbound.some((m) => QUALIFYING_MEDIA_TYPES.includes(m.message_type)) && (stageMessages.length || hasProjectContext(allTyped))) {
+    return { qualified: true, reason: "media" };
   }
-  // The need may be spread over several short messages ("I have a villa" / "need full KNX"), so judge all typed text together.
-  if (hasExplicitProjectNeed(typedParts.join(" \n "))) return { qualified: true, reason: "project_need" };
+  // Rule 1: a place counts only together with a stage answer.
+  if (stageMessages.length) {
+    for (const [m, typed] of typedOf) {
+      let rest = typed;
+      if (stageMessages.includes(m)) {
+        // One message carrying both the stage and the place: judge what is left after the stage words.
+        for (const re of STAGE_WORDS) rest = rest.replace(new RegExp(re.source, `${re.flags.replace("g", "")}g`), " ");
+        rest = rest.replace(/\bstage_[a-z_]+\b/gi, " ").replace(/[\s,.;:!\-–—،؛()[\]]+/g, " ").trim();
+      }
+      if (isPlaceText(rest)) return { qualified: true, reason: "stage_and_text" };
+    }
+  }
+  // Rule 3. The need may be spread over several short messages ("I have a villa" / "need full KNX"), so judge all typed text together.
+  if (hasExplicitProjectNeed(allTyped)) return { qualified: true, reason: "project_need" };
   return { qualified: false, reason: "none" };
 }
 

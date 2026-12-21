@@ -24,6 +24,10 @@ const PREFILL_SENTENCES = [
   /(?:(?:hi|hello|hey)\b[\s,!.]*)?(?:newme\b[\s,!.]*)?i\s*(?:['’`]?d|\s+would)?\s+(?:like|want)\s+to\s+know\s+more\s+about\s+(?:an?\s+|the\s+)?(?:knx\s+)?smart\s+home\s+for\s+my\s+villa[\s.!]*/gi,
 ];
 
+// Meta's own hand-off message after an instant form ("Hello! I filled out your form ... Full name: ... Phone number: ..."), in any
+// language: it repeats the form answers, the customer typed none of it, and that lead is already reported through the form.
+const FORM_HANDOFF = /\bfull\s+name\s*:/i;
+
 const STAGE_ID = /\bstage_(design|construction|renovation|moved_in|other)\b/i;
 // Titles of the list/button options and free-typed equivalents. "other" is only accepted through its option id/title.
 const STAGE_WORDS = [
@@ -58,9 +62,9 @@ const REQUEST_WORDS = [
   /عرض\s*(?:ال)?(?:سعر|أسعار|اسعار)/, /تسعير(?:ة|ه)?/, /معاينة|معاينه/, /زيار(?:ة|ه)\s*(?:ال|لل)?(?:موقع|ميدانية|فيلا|بيت|منزل|مشروع)/,
 ];
 
-/** Strip the ad's pre-filled sentence(s): the sentence ending in a "(Ref XX)" code, the same wording without the code, and known templates. */
+/** Strip what the customer did not type: the ad's pre-filled sentence (with or without its "(Ref XX)" code), Meta's form hand-off message, and known templates. */
 export function stripPrefill(text, templates = []) {
-  if (typeof text !== "string") return "";
+  if (typeof text !== "string" || FORM_HANDOFF.test(text)) return "";
   const normalize = (v) => v.toLowerCase().replace(/\s+/g, " ").trim();
   const known = new Set(templates.filter((t) => typeof t === "string" && t.trim()).map(normalize));
   // The pre-filled message is one sentence ending in "(Ref XX)": drop everything up to and including that code, keep what follows.
@@ -83,7 +87,7 @@ export function isStageAnswer(message) {
   }
   const body = typeof message.body === "string" ? message.body : "";
   if (message.message_type !== "text" || !body) return false;
-  if (REF_CODE.test(body)) return false; // the pre-filled ad sentence is never an answer
+  if (REF_CODE.test(body) || FORM_HANDOFF.test(body)) return false; // the pre-filled ad sentence and the form hand-off are never an answer
   if (STAGE_ID.test(body)) return true;
   return STAGE_WORDS.some((re) => re.test(body));
 }

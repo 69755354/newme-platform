@@ -113,6 +113,15 @@ test("vague or single-product messages are not a project need", () => {
   assert.equal(q([{ direction: "outbound", message_type: "text", body: "Please send a quotation for my villa KNX" }]).qualified, false);
 });
 
+test("Meta's form hand-off message is not hand-typed: no stage, no place, no project need from the form answers", () => {
+  const handoff = "Hello! I filled out your form and would like to know more about your business. Full name: Test Person Phone number: 000 What Type of Property Do You Have?: Villa Project stage: Under construction Which system?: KNX wired whole home Community: Example Hills";
+  assert.equal(stripPrefill(handoff), "");
+  assert.equal(q([text(handoff)]).qualified, false);
+  assert.equal(q([text(handoff), stage()]).qualified, false);
+  assert.equal(q([text(handoff), stage(), text("Example Hills, street 4")]).qualified, true);
+  assert.equal(q([text("Ciao! Ho compilato il tuo modulo e vorrei avere maggiori informazioni. Full name: Test Person Tipo: villa KNX")]).qualified, false);
+});
+
 // ---- sender, against an in-memory database that keeps state between runs ----
 const NOW = Date.parse("2026-12-30T12:00:00Z");
 const MIN = 60_000;

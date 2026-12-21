@@ -371,3 +371,46 @@ test("typed stage words are whole words", () => {
   assert.equal(q([first, text("reconstruction company"), text("Mirdif")]).qualified, false);
   assert.equal(q([first, text("design stage"), text("JVC")]).qualified, true);
 });
+
+test("review follow-up: resume as a verb, an affirmative request after a declined option, requests split over two messages", () => {
+  assert.equal(q([text(NEW_PREFILL), text("We will resume construction next month. Please quote full villa KNX")]).qualified, true);
+  assert.equal(hasExplicitProjectNeed("We will resume next month. Please quote full villa KNX"), true);
+  assert.equal(q([text(NEW_PREFILL), stage(), text("work will resume in March"), text("JVC")]).qualified, true);
+  for (const body of ["Please find my resume attached", "sending my resume", "resume attached", "my CV"]) {
+    assert.equal(q([text(NEW_PREFILL), stage(), text(body), { direction: "inbound", message_type: "document", body: null }, text("Dubai")]).qualified, false, body);
+  }
+  for (const body of ["I do not want a site visit but please send a quotation", "I do not need wireless switches but I need full villa KNX", "لا أريد زيارة لكن أريد عرض سعر"]) {
+    assert.equal(hasExplicitProjectNeed(body), true, body);
+  }
+  assert.equal(hasExplicitProjectNeed("I do not want a quotation but thanks"), false);
+  assert.equal(q([text(NEW_PREFILL), text("I need smart"), text("home for my villa")]).reason, "project_need");
+  assert.equal(q([text(NEW_PREFILL), text("Can you arrange a site"), text("visit")]).reason, "project_need");
+});
+
+// ---- the second reviewer's 16 conversations (12-22 02:10), each run through the sender ----
+test("the reviewer's 16 conversations", async () => {
+  const PLAN = ["image", null];
+  const cases = [
+    [1, [], 0],                                                                          // only the pre-filled sentence (Ref IB)
+    [2, [STAGE], 0],                                                                     // only "Under construction"
+    [3, [STAGE, ["text", "Dubai Hills Estate"]], 1],                                     // the place 6 minutes (one sender run) later
+    [4, [["text", "My new villa needs whole-villa wired KNX. Please quote."]], 1],
+    [5, [["text", "Here is the floor plan of my villa"], PLAN, PLAN, ["text", "Thank you"]], 1], // a real plan (said so), sent twice, then thanks
+    [6, [STAGE, ["text", "JVC"]], 1],
+    [7, [STAGE, ["text", "Mirdif"]], 1],
+    [8, [STAGE, ["text", "دبي"]], 1],
+    [9, [STAGE, ["text", "Thank you"]], 0],
+    [10, [STAGE, ["text", "How much?"]], 0],
+    [11, [["text", "No quote needed, thank you."]], 0],
+    [12, [["image", null]], 0],                                                          // a photo, nothing else
+    [13, [["document", null]], 0],                                                       // a CV file, nothing else (file names are not stored)
+    [14, [["text", "JVC"]], 0],
+    [15, [["text", "Mirdif"]], 0],
+    [16, [["text", "دبي"]], 0],
+  ];
+  for (const [n, steps, want] of cases) assert.equal(await sentCount(steps), want, `conversation ${n}`);
+  // 5 with the stage answer instead of words, and 13 with the customer naming the file
+  assert.equal(await sentCount([STAGE, PLAN, PLAN, ["text", "Thank you"]]), 1);
+  assert.equal(await sentCount([["document", null], ["text", "CV.pdf"]]), 0);
+  assert.equal(await sentCount([["image", null], ["image", null], ["text", "Thank you"]]), 0); // photos and thanks only: held, not sent
+});

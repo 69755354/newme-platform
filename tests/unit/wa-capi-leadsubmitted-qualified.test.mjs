@@ -414,3 +414,19 @@ test("the reviewer's 16 conversations", async () => {
   assert.equal(await sentCount([["document", null], ["text", "CV.pdf"]]), 0);
   assert.equal(await sentCount([["image", null], ["image", null], ["text", "Thank you"]]), 0); // photos and thanks only: held, not sent
 });
+
+test("review follow-up 2: a refusal that takes back the request before it; resume with words in between", () => {
+  for (const body of ["I was interested in a quote but no longer need it", "I need a site visit but not now", "Please send a quotation, actually not needed anymore", "I wanted KNX for my villa but I don't need it anymore"]) {
+    assert.equal(hasExplicitProjectNeed(body), false, body);
+    assert.equal(q([text(NEW_PREFILL), text(body)]).qualified, false, body);
+  }
+  // a refusal of one thing still leaves the other request, and a refusal in an earlier message does not cancel a later request
+  assert.equal(hasExplicitProjectNeed("I do not want a site visit but please send a quotation"), true);
+  assert.equal(hasExplicitProjectNeed("I do not need wireless switches but I need full villa KNX"), true);
+  assert.equal(q([text(NEW_PREFILL), text("Please send a quotation for my villa KNX"), text("not now")]).reason, "project_need");
+  const file = { direction: "inbound", message_type: "document", body: null };
+  for (const body of ["Please see the attached updated resume for my experience in home automation.", "sending you my latest resume, I install KNX in villas", "my updated resume"]) {
+    assert.equal(q([text(NEW_PREFILL), text(body), file]).qualified, false, body);
+  }
+  assert.equal(q([text(NEW_PREFILL), text("We will resume the villa KNX works, here is the floor plan"), file]).reason, "media");
+});

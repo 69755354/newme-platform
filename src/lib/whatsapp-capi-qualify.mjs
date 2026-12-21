@@ -87,7 +87,7 @@ const REFUSAL = [
 // Looking for work: the whole conversation is not a customer.
 const JOB_SEEKER = [
   // "resume" alone is also a verb ("we will resume construction"): it counts only next to my / attached / sending.
-  /\b(?:my|attached|attaching|sending|sent|share|find)\s+(?:my\s+|the\s+)?resume\b|\bresume\s+(?:attached|is\s+attached|for\s+your)\b/i,
+  /\b(?:my|attached|attaching|sending)\s+(?:(?:you|my|the|an?|updated|latest|new|current|detailed)\s+){0,3}resume\b|\bresume\s+(?:attached|is\s+attached|for\s+your)\b/i,
   /\b(?:cv|c\.v\.?|résumé|curriculum\s+vitae|vacanc(?:y|ies)|hiring|recruit\w*|internship|job\s+(?:opening|opportunit\w+|application)|apply(?:ing)?\s+for|looking\s+for\s+(?:a\s+|any\s+)?(?:job|work|position)|job\s+seeker|any\s+jobs?)\b/i,
   /وظيف(?:ة|ه)|وظائف|سيرت?ي?\s*(?:ال)?ذاتي(?:ة|ه)|(?:ال)?سيرة\s*(?:ال)?ذاتية|توظيف|شاغر|ابحث\s+عن\s+(?:عمل|شغل)|أبحث\s+عن\s+(?:عمل|شغل)/,
 ];
@@ -119,14 +119,24 @@ const EVERYDAY = new Set((
 // Sentence ends, commas, line breaks and a contrast word ("... but please send a quotation") start a new part.
 const PART_BREAK = /([.!?؟\n,;،؛]+|\s+(?:but|however|though|instead|لكن|ولكن|بس)\s+)/i;
 const declines = (part) => REFUSAL.some((re) => re.test(part));
+// A refusal with no object of its own ("no longer need it", "not now", "not needed anymore") refers to what was said just before.
+const RETRACTS = /\b(?:it|that|this|them|one|anymore|any\s+more|any\s+longer|no\s+longer|not\s+now|not\s+(?:needed|required|necessary))\b|(?:^|[^\u0621-\u064A])(?:الآن|الان|حاليا|حالياً)(?:$|[^\u0621-\u064A])/i;
 /** The typed text without the parts that decline. Text without any refusal comes back unchanged (spacing between messages matters to the need rule). */
 export function withoutRefusals(typed) {
   if (typeof typed !== "string") return "";
   if (!declines(typed)) return typed;
   const pieces = typed.split(PART_BREAK); // text, separator, text, separator ...
+  const drop = new Set();
+  for (let i = 0; i < pieces.length; i += 2) {
+    if (!declines(pieces[i])) continue;
+    drop.add(i);
+    // "... a quote but no longer need it" / "... a site visit but not now": a refusal that points back takes the part before it along
+    // (same message only: a line break is a new message).
+    if (i >= 2 && RETRACTS.test(pieces[i]) && !/\n/.test(pieces[i - 1])) drop.add(i - 2);
+  }
   let out = "";
   for (let i = 0; i < pieces.length; i += 2) {
-    if (pieces[i].trim() && !declines(pieces[i])) out += pieces[i];
+    if (pieces[i].trim() && !drop.has(i)) out += pieces[i];
     out += /\n/.test(pieces[i + 1] ?? "") ? " \n " : " ";
   }
   return out.replace(/[ \t]+/g, " ").trim();

@@ -44,23 +44,31 @@ export async function sendWhatsAppCapiEvents(db, { execute = false, limit = 50, 
       try { rated = (await db.from("leads").select("quality").eq("id", row.lead_id).maybeSingle())?.data?.quality ?? null; } catch { /* lookup failure: treat as not rated */ }
       if (rated === "poor") { summary.skipped_rated_bad++; continue; }
     }
-    // Sam 12-21: LeadSubmitted goes out only for a qualified conversation (stage answer + typed place, an image/file, or a good/normal
-    // rating). Otherwise it stays pending untouched; once 7 days old it is parked as skipped_unqualified: status stays pending but attempts is set to
-    // the maximum, which takes it out of the queue query without a migration (the status CHECK has no such value) and out of the alerts
-    // (exhausted counts only failed/sending). To release one: set attempts back to 0. Other events are unaffected.
+    // Sam 12-21: LeadSubmitted goes out only for a qualified conversation (stage answer + typed place, an image/file, or an explicit
+    // project need; the sales rating is not part of it). Otherwise it stays pending untouched and is judged again on every run with the
+    // customer's latest messages, so a later answer still releases it. Once 7 days old it is parked as skipped_unqualified: status stays
+    // pending but attempts is set to the maximum, which takes it out of the queue query without a migration (the status CHECK has no such
+    // value) and out of the alerts (exhausted counts only failed/sending). To release one: set attempts back to 0. Other events are unaffected.
     if (row.event_name === "LeadSubmitted") {
       let action = "hold";
       try {
-        const rated = (await db.from("leads").select("quality").eq("id", row.lead_id).maybeSingle())?.data?.quality ?? null;
-        const conversation = (await db.from("whatsapp_conversations").select("id").eq("lead_id", row.lead_id).eq("waba_id", row.waba_id).limit(1).maybeSingle())?.data;
-        const history = conversation?.id
-          ? (await db.from("whatsapp_message_events").select("direction, message_type, body").eq("conversation_id", conversation.id)
-            .eq("direction", "inbound").order("occurred_at", { ascending: true }).limit(300))?.data ?? []
-          : [];
-        action = planQualifiedSend({ eventName: row.event_name, createdAtMs: Date.parse(row.created_at || ""), nowMs: clock(),
-          qualification: evaluateLeadQualification({ messages: history, rating: rated }) });
-      } catch { action = "hold"; /* lookup failure: never send and never expire on incomplete information */ }
-      if (action === "hold") { summary.held_unqualified++; continue; }
+        // Any read error holds the event: never send and never expire on incomplete information.
+        const conversations = await db.from("whatsapp_conversations").select("id").eq("lead_id", row.lead_id).eq("waba_id", row.waba_id).limit(20);
+        if (conversations.error) throw new Error("conversation");
+        const ids = (conversations.data || []).map((c) => c.id).filter(Boolean);
+        let history = [];
+        if (ids.length) {
+          // Newest first, so a long conversation is still judged on its latest messages.
+          const read = await db.from("whatsapp_message_events").select("direction, message_type, body").in("conversation_id", ids)
+            .eq("direction", "inbound").order("occurred_at", { ascending: false }).limit(300);
+          if (read.error) throw new Error("messages");
+          history = (read.data || []).slice().reverse();
+        }
+        action = planQualifiedSend({ eventName: row.event_name, createdAtMs: Date.parse(row.created_at || ""), eventTimeSec: Number(row.event_time),
+          nowMs: clock(), qualification: evaluateLeadQualification({ messages: history }) });
+      } catch { action = "hold"; }
+      // Only an untouched pending row is ever parked; anything else just waits.
+      if (action === "hold" || (action === "skip" && row.status !== "pending")) { summary.held_unqualified++; continue; }
       if (action === "skip") {
         if (execute) {
           try {

@@ -24,6 +24,8 @@ test("every code maps to a numeric ad id", () => {
 test("a code in the text names its ad; unknown codes, plain text and non-strings name nothing", () => {
   assert.equal(adIdFromRefCode(PREFILL), WHATSAPP_REF_CODES.R13);
   assert.equal(adIdFromRefCode("hello (ref r13) thanks"), WHATSAPP_REF_CODES.R13);
+  assert.equal(adIdFromRefCode("Hi NewMe, I'd like to know more about smart home for my villa. (Ref IB)"), "120250997103890743");
+  assert.equal(adIdFromRefCode("Hi NewMe, I'd like to know more about smart home for my villa. (Ref IK)"), "120250997104050743");
   assert.equal(adIdFromRefCode("Hi (Ref ZZ9)"), null);
   assert.equal(adIdFromRefCode("Ref R13"), null);
   assert.equal(adIdFromRefCode(null), null);

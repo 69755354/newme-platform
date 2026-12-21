@@ -1,19 +1,28 @@
 // "Qualified only" gate for the WhatsApp CAPI LeadSubmitted event (Sam 2026-12-21).
 // Pure functions: no database access, shared by scripts/whatsapp-capi-send.mjs and node:test.
 //
-// A LeadSubmitted event is sent only when ANY of these holds for the conversation:
-//   1. the customer answered the construction-stage question (list/button option stage_* or the words
-//      design / construction / renovation / moved in, English or Arabic) AND wrote at least one more hand-typed
-//      message of >= 8 characters after the pre-filled ad sentence is removed;
-//   2. the customer sent an image or a document;
-//   3. sales rated the lead good or normal.
-// Otherwise the event stays pending; once it is 7 days old it is parked (reported as skipped_unqualified; see the sender).
+// A LeadSubmitted event is sent only when ANY of these holds for the customer's (inbound) messages:
+//   1. place + stage: the customer answered the construction-stage question (list/button option stage_* or the words
+//      design / construction / renovation / moved in, English or Arabic) AND hand-typed at least 8 more characters
+//      (the place) once the pre-filled ad sentence is removed;
+//   2. drawings: the customer sent an image or a document;
+//   3. explicit project need, in the hand-typed text with the pre-filled ad sentence removed:
+//      a property word (villa, house, apartment, building, office, فيلا ...) together with a system/scope word
+//      (KNX, wired, whole, full home, automation, smart home, سمارت ...), or a request for a quotation or a site visit.
+// The sales rating is deliberately NOT part of this gate (it drives the separate QualifiedLead event only).
+// Otherwise the event stays pending and is judged again on every run with the latest messages; once it is 7 days old
+// it is parked (reported as skipped_unqualified; see the sender).
 
 export const QUALIFY_MIN_TEXT_CHARS = 8;
 export const UNQUALIFIED_EXPIRY_SECONDS = 7 * 86_400;
 export const GATED_EVENTS = Object.freeze(["LeadSubmitted"]);
-export const QUALIFYING_RATINGS = Object.freeze(["good", "normal"]);
 export const QUALIFYING_MEDIA_TYPES = Object.freeze(["image", "document"]);
+
+const REF_CODE = /\(\s*ref\s*[A-Za-z0-9]{1,8}\s*\)/i;
+// The ads' pre-filled sentence when the customer deleted the "(Ref XX)" tail but kept the wording (old and new ads).
+const PREFILL_SENTENCES = [
+  /(?:(?:hi|hello|hey)\b[\s,!.]*)?(?:newme\b[\s,!.]*)?i\s*(?:['’`]?d|\s+would)?\s+(?:like|want)\s+to\s+know\s+more\s+about\s+(?:an?\s+|the\s+)?(?:knx\s+)?smart\s+home\s+for\s+my\s+villa[\s.!]*/gi,
+];
 
 const STAGE_ID = /\bstage_(design|construction|renovation|moved_in|other)\b/i;
 // Titles of the list/button options and free-typed equivalents. "other" is only accepted through its option id/title.
@@ -24,15 +33,41 @@ const STAGE_WORDS = [
   /سكنت|أسكن|اسكن|مقيم|انتقلت|تم\s*السكن/,
 ];
 
-/** Strip the ad's pre-filled sentence(s): any line/sentence with a "(Ref XX)" code, and anything equal to a known template. */
+// ---- explicit project need (rule 3) ----
+const AR = "\\u0621-\\u064A"; // Arabic letters; \b does not work on them
+const ar = (words, { prefix = "(?:و|ف)?(?:ال|لل|بال|ل|ب)?", suffix = "(?:ي|تي|نا|ك|كم|ه|ها|هم)?" } = {}) =>
+  new RegExp(`(?<![${AR}])${prefix}(?:${words})${suffix}(?![${AR}])`, "g");
+// System / scope words. They are blanked before the property words are looked up, so "smart home" alone is not a property.
+const SCOPE_WORDS = [
+  /\bknx\b/gi, /\b(?:hard[\s-]?)?wired\b/gi, /\bwiring\b/gi, /\bwhole\b/gi, /\bentire\b/gi,
+  /\bfull\s+(?:home|house|villa|building|apartment|flat|office|automation|system)\b/gi, /\bfully\s+automated\b/gi,
+  /\b(?:home\s+)?automation\b/gi, /\bsmart\s*(?:home|house|villa|building|apartment|office|system|lighting)s?\b/gi,
+  // "smart home" in Arabic names the system, not a property: blank the whole phrase first.
+  new RegExp(`(?<![${AR}])(?:ال)?(?:بيت|منزل|بيوت|منازل)\\s+(?:ال)?(?:ذكي|ذكية|ذكيه|سمارت)(?![${AR}])`, "g"), /سمارت\s*هوم/g,
+  /كي\s*ان\s*اكس/g, ar("سمارت"), ar("ذكي|ذكية|ذكيه"), ar("أتمتة|اتمتة|اتمته|أتمته|اوتوميشن|أوتوميشن"), ar("كامل|كاملة|كامله|بالكامل", { suffix: "" }),
+  new RegExp(`(?<![${AR}])(?:ال)?سلكي(?:ة|ه)?(?![${AR}])`, "g"), // wired; "لاسلكي" (wireless) is one word and does not match
+];
+const PROPERTY_WORDS = [
+  /\b(?:villa|house|home|apartment|flat|penthouse|townhouse|duplex|building|office|mansion|palace|majlis)s?\b/i,
+  ar("فيلا|فيلة|فيله|فيلت|فلة|فله|فلت|فلل|شقت|عمارت|بنايت|بيت|منزل|شقة|شقه|عمارة|عماره|مبنى|بناية|بنايه|مكتب|قصر|مجلس"),
+];
+// A request for a quotation or a site visit ("price" / "how much" alone is not one).
+const REQUEST_WORDS = [
+  /\bquot(?:e|es|ation|ations)\b/i, /\bestimate\b/i, /\bboq\b/i, /\bproposal\b/i,
+  /\bsite\s+(?:visit|survey|inspection)\b/i, /\bvisit\s+(?:the\s+|my\s+|our\s+)?(?:site|villa|house|home|project|property|apartment|building|office)\b/i,
+  /عرض\s*(?:ال)?(?:سعر|أسعار|اسعار)/, /تسعير(?:ة|ه)?/, /معاينة|معاينه/, /زيار(?:ة|ه)\s*(?:ال|لل)?(?:موقع|ميدانية|فيلا|بيت|منزل|مشروع)/,
+];
+
+/** Strip the ad's pre-filled sentence(s): the sentence ending in a "(Ref XX)" code, the same wording without the code, and known templates. */
 export function stripPrefill(text, templates = []) {
   if (typeof text !== "string") return "";
   const normalize = (v) => v.toLowerCase().replace(/\s+/g, " ").trim();
   const known = new Set(templates.filter((t) => typeof t === "string" && t.trim()).map(normalize));
   // The pre-filled message is one sentence ending in "(Ref XX)": drop everything up to and including that code, keep what follows.
-  const withoutRef = text.replace(/^[^\n]*?\(\s*ref\s*[A-Za-z0-9]{1,8}\s*\)[.!]?/gim, " ");
-  const kept = withoutRef.split(/\n+/).filter((part) => !known.has(normalize(part)));
-  let joined = kept.join(" ").trim();
+  let rest = text.replace(/^[^\n]*?\(\s*ref\s*[A-Za-z0-9]{1,8}\s*\)[.!]?/gim, " ");
+  for (const re of PREFILL_SENTENCES) rest = rest.replace(re, " ");
+  const kept = rest.split(/\n+/).filter((part) => !known.has(normalize(part)));
+  let joined = kept.join(" ").replace(/[ \t]+/g, " ").trim();
   if (known.has(normalize(joined))) joined = "";
   return joined;
 }
@@ -42,14 +77,13 @@ const isInbound = (m) => m && m.direction === "inbound";
 /** True when this inbound message answers the stage question (option id/title or typed keyword). */
 export function isStageAnswer(message) {
   if (!isInbound(message)) return false;
-  const body = typeof message.body === "string" ? message.body : "";
-  if (!body && !(message.message_type === "interactive" || message.message_type === "button")) return false;
   if (message.message_type === "interactive" || message.message_type === "button") {
     // The only interactive message the auto-reply sends is the stage list, so any list/button answer counts as the stage answer.
     return true;
   }
-  if (message.message_type !== "text") return false;
-  if (/\(\s*ref\s*[A-Za-z0-9]{1,8}\s*\)/i.test(body)) return false; // the pre-filled ad sentence is never an answer
+  const body = typeof message.body === "string" ? message.body : "";
+  if (message.message_type !== "text" || !body) return false;
+  if (REF_CODE.test(body)) return false; // the pre-filled ad sentence is never an answer
   if (STAGE_ID.test(body)) return true;
   return STAGE_WORDS.some((re) => re.test(body));
 }
@@ -60,39 +94,51 @@ export function handwrittenText(message, templates = []) {
   return stripPrefill(message.body, templates);
 }
 
+/** True when hand-typed text (pre-filled sentence already removed) states a concrete project need. */
+export function hasExplicitProjectNeed(typed) {
+  if (typeof typed !== "string" || !typed.trim()) return false;
+  if (REQUEST_WORDS.some((re) => re.test(typed))) return true;
+  let rest = typed; let scope = false;
+  for (const re of SCOPE_WORDS) rest = rest.replace(re, () => { scope = true; return " "; });
+  return scope && PROPERTY_WORDS.some((re) => { re.lastIndex = 0; return re.test(rest); });
+}
+
 /**
  * Decide whether a LeadSubmitted event is qualified.
- * messages: [{direction, message_type, body}] for the lead's conversation; rating: leads.quality; templates: pre-filled sentences.
- * Returns { qualified, reason } where reason is stage_and_text | media | rating | none.
+ * messages: [{direction, message_type, body}] for the lead's conversation(s); templates: extra pre-filled sentences.
+ * Returns { qualified, reason } where reason is stage_and_text | media | project_need | none.
  */
-export function evaluateLeadQualification({ messages = [], rating = null, templates = [] } = {}) {
-  if (QUALIFYING_RATINGS.includes(rating)) return { qualified: true, reason: "rating" };
+export function evaluateLeadQualification({ messages = [], templates = [] } = {}) {
   const inbound = (messages || []).filter(isInbound);
   if (inbound.some((m) => QUALIFYING_MEDIA_TYPES.includes(m.message_type))) return { qualified: true, reason: "media" };
   const stageMessages = inbound.filter(isStageAnswer);
-  if (stageMessages.length) {
-    for (const m of inbound) {
-      const typed = handwrittenText(m, templates);
-      if (!typed) continue;
-      if (stageMessages.includes(m)) {
-        // One message carrying both the stage and the place: the text left after the stage words must still be long enough.
-        let rest = typed;
-        for (const re of STAGE_WORDS) rest = rest.replace(new RegExp(re.source, `${re.flags.replace("g", "")}g`), " ");
-        rest = rest.replace(/\bstage_[a-z_]+\b/gi, " ").replace(/[\s,.;:!?\-–—،؛]+/g, " ").trim();
-        if (rest.length >= QUALIFY_MIN_TEXT_CHARS) return { qualified: true, reason: "stage_and_text" };
-      } else if (typed.length >= QUALIFY_MIN_TEXT_CHARS) return { qualified: true, reason: "stage_and_text" };
-    }
+  const typedParts = [];
+  for (const m of inbound) {
+    const typed = handwrittenText(m, templates);
+    if (!typed) continue;
+    typedParts.push(typed);
+    if (!stageMessages.length) continue;
+    if (stageMessages.includes(m)) {
+      // One message carrying both the stage and the place: the text left after the stage words must still be long enough.
+      let rest = typed;
+      for (const re of STAGE_WORDS) rest = rest.replace(new RegExp(re.source, `${re.flags.replace("g", "")}g`), " ");
+      rest = rest.replace(/\bstage_[a-z_]+\b/gi, " ").replace(/[\s,.;:!?\-–—،؛]+/g, " ").trim();
+      if (rest.length >= QUALIFY_MIN_TEXT_CHARS) return { qualified: true, reason: "stage_and_text" };
+    } else if (typed.length >= QUALIFY_MIN_TEXT_CHARS) return { qualified: true, reason: "stage_and_text" };
   }
+  // The need may be spread over several short messages ("I have a villa" / "need full KNX"), so judge all typed text together.
+  if (hasExplicitProjectNeed(typedParts.join(" \n "))) return { qualified: true, reason: "project_need" };
   return { qualified: false, reason: "none" };
 }
 
 /**
  * Action for one queued event: "send" (not gated or qualified), "hold" (unqualified, younger than 7 days), "skip" (unqualified, 7 days old).
- * createdAtMs: when the event was queued; nowMs: current time.
+ * createdAtMs: when the event was queued; eventTimeSec: the click time Meta will be told (Meta accepts 7 days); nowMs: current time.
  */
-export function planQualifiedSend({ eventName, createdAtMs, nowMs, qualification }) {
+export function planQualifiedSend({ eventName, createdAtMs, eventTimeSec, nowMs, qualification }) {
   if (!GATED_EVENTS.includes(eventName)) return "send";
   if (qualification?.qualified) return "send";
   if (Number.isFinite(createdAtMs) && nowMs - createdAtMs >= UNQUALIFIED_EXPIRY_SECONDS * 1000) return "skip";
+  if (Number.isFinite(eventTimeSec) && nowMs / 1000 - eventTimeSec >= UNQUALIFIED_EXPIRY_SECONDS) return "skip";
   return "hold";
 }

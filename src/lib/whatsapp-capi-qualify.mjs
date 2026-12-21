@@ -7,17 +7,23 @@
 //      place when it names a UAE emirate, city or community from src/lib/uae-places.mjs (any length: "JVC", "Mirdif", "دبي"),
 //      or carries an address word (plot, street, phase, tower, منطقة, شارع ...), or - for names the list does not know -
 //      still has 8 or more characters once greetings, thanks, price questions and other everyday words are removed.
-//      A question, a greeting, "thank you", "how much?" or a refusal is never a place. A place without a stage answer never
+//      A question, a greeting, "thank you", "how much?", a refusal, or a request for information about the company ("send me your
+//      company profile") is never a place. A place without a stage answer never
 //      qualifies by itself.
-//   2. drawings: the customer sent an image or a document AND the conversation shows it belongs to a project: a stage
-//      answer, or typed project text (a property word, a system/scope word, a drawing word such as "floor plan" / "مخطط",
-//      or a place). An attachment alone is not a drawing. (File names and captions are not stored, so they cannot be used.)
+//   2. drawings confirmed by a person: the customer sent an image or a document AND, after that attachment arrived, a member of
+//      staff wrote a lead note whose whole text is DRAWING_CONFIRMED (public.follow_up_logs, contact_type 'note', written through
+//      the lead page by a signed-in employee; who and when are user_id and contact_time). Only the type of an attachment is stored
+//      (no file name, caption or link), so the program cannot tell a floor plan from an unrelated photo or a CV: an attachment
+//      never counts by itself, and neither a stage answer nor project words next to it make it a drawing (12-22 second review).
+//      A note written before the attachment, a note with other words in it, a note without an author, the sales rating, and the
+//      customer typing the same word in the chat do not count.
 //   3. explicit project need, in the hand-typed text with the pre-filled ad sentence removed:
 //      a property word (villa, house, apartment, building, office, فيلا ...) together with a system/scope word
 //      (KNX, wired, whole, full home, automation, smart home, سمارت ...), or a request for a quotation or a site visit.
 //      Sentences that decline ("I don't need a quotation", "not interested", "لا أريد") are left out before this is judged;
 //      "price" / "how much" alone is not a request.
-// A conversation in which the customer is looking for a job (CV, vacancy, وظيفة ...) never qualifies.
+// A conversation in which the customer is looking for a job (CV, vacancy, وظيفة ...) never qualifies through its words
+// (rules 1 and 3); a person's confirmation of the drawings (rule 2) stands by itself.
 // The sales rating is deliberately NOT part of this gate (it drives the separate QualifiedLead event only).
 // Otherwise the event stays pending and is judged again on every run with the latest messages; once it is 7 days old
 // it is parked (reported as skipped_unqualified; see the sender).
@@ -28,6 +34,7 @@ export const QUALIFY_MIN_TEXT_CHARS = 8;
 export const UNQUALIFIED_EXPIRY_SECONDS = 7 * 86_400;
 export const GATED_EVENTS = Object.freeze(["LeadSubmitted"]);
 export const QUALIFYING_MEDIA_TYPES = Object.freeze(["image", "document"]);
+export const DRAWING_CONFIRMED_NOTE = "DRAWING_CONFIRMED";
 
 // The ads' pre-filled sentence when the customer deleted the "(Ref XX)" tail but kept the wording (old and new ads).
 const PREFILL_SENTENCES = [
@@ -95,6 +102,14 @@ const JOB_SEEKER = [
 const PRICE_QUESTION = [/\bhow\s+much\b/i, /\b(?:price|prices|pricing|cost|costs|rate|rates|budget)\b/i, /كم\s*(?:ال)?سعر|بكم|(?:ال)?(?:سعر|اسعار|أسعار|تكلفة|تكلفه)/];
 const QUESTION_MARK = /[?؟]/;
 const QUESTION_START = [/^\s*(?:where|what|when|how|why|who|which|can|could|do|does|is|are|will|would)\b/i, /(?:^|\s)(?:اين|أين|وين|متى|كيف|هل|شو|ايش|إيش|ليش|لماذا|ماذا)(?:\s|$)/];
+// Asks us for something or talks about the company (12-22 second review: "send me your company profile" after the stage answer
+// was read as an unknown place name). Such a text is a place only through a known place name or an address word.
+const INFO_REQUEST = [
+  /\b(?:send|share|give|show|tell|provide|introduce|explain|forward|email|mail|describe)\b/i,
+  /\b(?:company|profile|introduction|intro|portfolio|catalog(?:ue)?s?|brochures?|website|web\s*site|instagram|facebook|tiktok|youtube|linkedin|e-?mail|presentation|references?|reviews?|experience|services?|products?|brands?|warranty|about\s+(?:you|your|u|newme))\b/i,
+  /(?:^|[^\u0621-\u064A])(?:و|ف)?(?:ال|لل|بال|ل|ب)?(?:شرك(?:ة|ه|ت)|بروفايل|ملف|تعريف|نبذ(?:ة|ه)|كتالوج|كتالوغ|بروشور|موقعكم|انستقرام|انستغرام|انستا|فيسبوك|خدمات|منتجات|اعمال|أعمال|ضمان)(?:كم|ك|نا|كن)?(?:$|[^\u0621-\u064A])/,
+  /(?:^|[^\u0621-\u064A])(?:ارسل|أرسل|ارسلوا|أرسلوا|ابعث|ابعثوا|عرفني|عرفوني|اعطني|أعطني|اعطوني|ورني|وروني)/,
+];
 // Address words: a text carrying one is a place even when the community is not in the list.
 const PLACE_CUES = [
   /\b(?:plot|street|st\.|road|rd\.|phase|block|tower|cluster|sector|district|community|compound|zone)\b/i, /\bvilla\s*(?:no\.?|number|#)?\s*\d+/i,
@@ -158,15 +173,12 @@ export function isPlaceText(typed) {
   if (hasUaePlace(kept)) return true;
   if (QUESTION_MARK.test(typed) || QUESTION_START.some((re) => re.test(kept)) || PRICE_QUESTION.some((re) => re.test(kept))) return false;
   if (PLACE_CUES.some((re) => re.test(kept))) return true;
+  if (INFO_REQUEST.some((re) => re.test(kept))) return false;
+  // The staff confirmation word typed by the customer in the chat is not a place name (and never a confirmation).
+  if (/drawings?[\s_-]*confirm/i.test(kept)) return false;
   const left = normalizePlaceText(kept).split(" ").filter((word) => word && !EVERYDAY.has(word) && !/^\d+$/.test(word));
   return left.join(" ").length >= QUALIFY_MIN_TEXT_CHARS;
 }
-
-// Words that tie an attachment to a project (rule 2), besides property / scope words and place names.
-const DRAWING_WORDS = [
-  /\b(?:floor\s*plans?|plans?|drawings?|layouts?|blueprints?|autocad|dwg|elevations?|boq|site\s+(?:photo|picture|pic)s?)\b/i,
-  /مخطط|مخططات|خريط(?:ة|ه)|خرائط|رسومات|المخطط/,
-];
 
 /** Strip what the customer did not type: the ad's pre-filled sentence (with or without its "(Ref XX)" code), Meta's form hand-off message, and known templates. */
 export function stripPrefill(text, templates = []) {
@@ -217,31 +229,36 @@ export function hasExplicitProjectNeed(text) {
   return scope && PROPERTY_WORDS.some((re) => { re.lastIndex = 0; return re.test(rest); });
 }
 
-/** True when typed text shows that an attachment belongs to a project: a property word, a system/scope word, a drawing word or a place. */
-export function hasProjectContext(text) {
-  if (typeof text !== "string" || !text.trim() || isJobSeekerText(text)) return false;
-  const typed = withoutRefusals(text);
-  if (!typed.trim()) return false;
-  const any = (list) => list.some((re) => { re.lastIndex = 0; return re.test(typed); });
-  return any(DRAWING_WORDS) || any(PROPERTY_WORDS) || any(SCOPE_WORDS) || hasUaePlace(typed);
+/** True when a lead note is a member of staff's drawing confirmation: contact_type 'note', an author, and nothing but the word (any letter case, outer blanks ignored). */
+export function isDrawingConfirmationNote(note) {
+  return Boolean(note) && note.contact_type === "note" && typeof note.user_id === "string" && note.user_id.length > 0
+    && typeof note.summary === "string" && note.summary.trim().toUpperCase() === DRAWING_CONFIRMED_NOTE;
+}
+
+/** True when the customer sent an image or a document and a drawing confirmation note was written after it arrived. */
+export function hasConfirmedDrawing(messages = [], notes = []) {
+  const received = (messages || []).filter((m) => isInbound(m) && QUALIFYING_MEDIA_TYPES.includes(m.message_type))
+    .map((m) => Date.parse(m.occurred_at ?? "")).filter(Number.isFinite);
+  if (!received.length) return false;
+  const first = Math.min(...received);
+  return (notes || []).some((note) => isDrawingConfirmationNote(note) && Date.parse(note.contact_time ?? "") > first);
 }
 
 /**
  * Decide whether a LeadSubmitted event is qualified.
- * messages: [{direction, message_type, body}] for the lead's conversation(s); templates: extra pre-filled sentences.
- * Returns { qualified, reason } where reason is stage_and_text | media (attachment with a stage answer or project text) | project_need | none.
+ * messages: [{direction, message_type, body, occurred_at}] for the lead's conversation(s); templates: extra pre-filled sentences;
+ * notes: the lead's notes [{contact_type, user_id, summary, contact_time}] (only needed when the customer sent an attachment).
+ * Returns { qualified, reason } where reason is drawing_confirmed | stage_and_text | project_need | none.
  */
-export function evaluateLeadQualification({ messages = [], templates = [] } = {}) {
+export function evaluateLeadQualification({ messages = [], templates = [], notes = [] } = {}) {
   const inbound = (messages || []).filter(isInbound);
   const typedOf = new Map();
   for (const m of inbound) { const typed = handwrittenText(m, templates); if (typed) typedOf.set(m, typed); }
   const allTyped = [...typedOf.values()].join(" \n ");
+  // Rule 2: an attachment counts only once a person has confirmed, after it arrived, that it is a project drawing.
+  if (hasConfirmedDrawing(inbound, notes)) return { qualified: true, reason: "drawing_confirmed" };
   if (isJobSeekerText(allTyped)) return { qualified: false, reason: "none" };
   const stageMessages = inbound.filter(isStageAnswer);
-  // Rule 2: an attachment counts as drawings only together with a stage answer or typed project text.
-  if (inbound.some((m) => QUALIFYING_MEDIA_TYPES.includes(m.message_type)) && (stageMessages.length || hasProjectContext(allTyped))) {
-    return { qualified: true, reason: "media" };
-  }
   // Rule 1: a place counts only together with a stage answer.
   if (stageMessages.length) {
     for (const [m, typed] of typedOf) {

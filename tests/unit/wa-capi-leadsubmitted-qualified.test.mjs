@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { evaluateLeadQualification, hasExplicitProjectNeed, isPlaceText, planQualifiedSend, stripPrefill } from "../../src/lib/whatsapp-capi-qualify.mjs";
+import { evaluateLeadQualification, hasConfirmedDrawing, hasExplicitProjectNeed, isDrawingConfirmationNote, isPlaceText, planQualifiedSend, stripPrefill } from "../../src/lib/whatsapp-capi-qualify.mjs";
 import { messageBody, messageBodyKind } from "../../src/lib/whatsapp-ctwa.mjs";
 import { sendWhatsAppCapiEvents } from "../../scripts/whatsapp-capi-send.mjs";
 
@@ -34,19 +34,25 @@ test("typed text without any stage answer and without a project need does not qu
   assert.equal(q([first, text("smart home")]).qualified, false);
   assert.equal(q([first, text("I need wireless switches, Zigbee")]).qualified, false);
 });
-test("an image or a document qualifies only together with a stage answer or project text", () => {
-  // corrected 12-22: the old assertion took any attachment for drawings (an unrelated photo, a CV)
+test("an image or a document never qualifies by itself, with a stage answer or with project words", () => {
+  // corrected 12-22 (first review): the old assertion took any attachment for drawings (an unrelated photo, a CV).
+  // corrected 12-22 (second review): "attachment + stage answer" and "attachment + project words" were asserted as qualified (reason
+  // "media"). Only the type of an attachment is stored, so a floor plan cannot be told from an unrelated photo: an attachment now
+  // counts only after a member of staff confirms it with a lead note DRAWING_CONFIRMED (tests further down).
   const image = { direction: "inbound", message_type: "image", body: null };
   const file = { direction: "inbound", message_type: "document", body: null };
   assert.equal(q([first, image]).qualified, false);
   assert.equal(q([first, file]).qualified, false);
   assert.equal(q([first, image, text("Thank you")]).qualified, false);
-  assert.equal(q([first, stage(), image]).reason, "media");
-  assert.equal(q([first, file, stage()]).reason, "media");
-  assert.equal(q([first, file, text("this is the floor plan")]).reason, "media");
-  assert.equal(q([first, image, text("my villa")]).reason, "media");
-  assert.equal(q([first, image, text("مخطط الفيلا")]).reason, "media");
+  assert.equal(q([first, stage(), image]).qualified, false);
+  assert.equal(q([first, file, stage()]).qualified, false);
+  assert.equal(q([first, file, text("this is the floor plan")]).qualified, false);
+  assert.equal(q([first, image, text("my villa")]).qualified, false);
+  assert.equal(q([first, image, text("مخطط الفيلا")]).qualified, false);
   assert.equal(q([first, { direction: "outbound", message_type: "image", body: null }, stage()]).qualified, false);
+  // the words still qualify by themselves when they meet rule 1 or rule 3, with or without the attachment
+  assert.equal(q([first, stage(), image, text("JVC")]).reason, "stage_and_text");
+  assert.equal(q([first, image, text("Please quote full villa KNX")]).reason, "project_need");
 });
 test("the sales rating is not part of this gate", () => {
   assert.equal(evaluateLeadQualification({ messages: [first], rating: "good" }).qualified, false);
@@ -152,9 +158,9 @@ test("Meta's form hand-off message is not hand-typed: no stage, no place, no pro
 const NOW = Date.parse("2026-12-30T12:00:00Z");
 const MIN = 60_000;
 const CLID = "AfcT3sTcLiCkId_abc-123XYZ";
-function memoryDb({ events, messages = [], failMessages = false }) {
-  const tables = { whatsapp_capi_events: events, whatsapp_conversations: [{ id: "c1", lead_id: "l1", waba_id: "987654321" }], whatsapp_message_events: messages, leads: [{ id: "l1", quality: null, phone: null }] };
-  const updates = [];
+function memoryDb({ events, messages = [], notes = [], failMessages = false, failNotes = false }) {
+  const tables = { whatsapp_capi_events: events, whatsapp_conversations: [{ id: "c1", lead_id: "l1", waba_id: "987654321" }], whatsapp_message_events: messages, follow_up_logs: notes, leads: [{ id: "l1", quality: null, phone: null }] };
+  const updates = []; const reads = [];
   const from = (table) => {
     const filters = []; let patch = null; let max = Infinity; let sort = null;
     const rows = () => {
@@ -164,6 +170,8 @@ function memoryDb({ events, messages = [], failMessages = false }) {
     };
     const run = () => {
       if (table === "whatsapp_message_events" && failMessages) return { data: null, error: { message: "down" } };
+      if (table === "follow_up_logs" && failNotes) return { data: null, error: { message: "down" } };
+      if (!patch) reads.push(table);
       const hit = rows();
       if (patch) { for (const r of hit) Object.assign(r, patch); updates.push({ table, patch, ids: hit.map((r) => r.id) }); }
       return { data: hit.map((r) => ({ ...r })), error: null };
@@ -172,6 +180,8 @@ function memoryDb({ events, messages = [], failMessages = false }) {
       select: () => q2, update: (p) => { patch = p; return q2; },
       eq: (c, v) => { filters.push((r) => r[c] === v); return q2; },
       in: (c, v) => { filters.push((r) => v.includes(r[c])); return q2; },
+      // PostgreSQL ILIKE: % any run, _ any one character, case-insensitive
+      ilike: (c, v) => { const re = new RegExp(`^${v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/%/g, "[\\s\\S]*").replace(/_/g, "[\\s\\S]")}$`, "i"); filters.push((r) => typeof r[c] === "string" && re.test(r[c])); return q2; },
       lt: (c, v) => { filters.push((r) => r[c] < v); return q2; },
       gte: (c, v) => { filters.push((r) => r[c] >= v); return q2; },
       order: (c, o = {}) => { sort = { c, asc: o.ascending !== false }; return q2; },
@@ -181,7 +191,7 @@ function memoryDb({ events, messages = [], failMessages = false }) {
     };
     return q2;
   };
-  return { from, updates, tables };
+  return { from, updates, reads, tables };
 }
 const ev = (over = {}) => ({ id: "e1", lead_id: "l1", waba_id: "987654321", ctwa_clid: CLID, event_name: "LeadSubmitted",
   event_time: NOW / 1000 - 60, value: null, currency: null, status: "pending", attempts: 0, lease_id: null, lease_until: null,
@@ -194,7 +204,9 @@ function scenario(initial = [msg(NOW - 60_000, "text", NEW_PREFILL)]) {
   const sent = [];
   const run = (at) => sendWhatsAppCapiEvents(db, { execute: true, send: async (p) => { sent.push(p); }, clock: () => at });
   const say = (at, type, body) => db.tables.whatsapp_message_events.push(msg(at, type, body));
-  return { db, sent, run, say, event: () => db.tables.whatsapp_capi_events[0] };
+  // A lead note as public.record_lead_note_atomic writes it (contact_type 'note', the signed-in employee, the time it was written).
+  const note = (at, summary, over = {}) => db.tables.follow_up_logs.push({ id: `n${++seq}`, lead_id: "l1", user_id: "staff-1", contact_type: "note", summary, contact_time: new Date(at).toISOString(), ...over });
+  return { db, sent, run, say, note, event: () => db.tables.whatsapp_capi_events[0] };
 }
 
 test("scenario 1: only the pre-filled sentence -> sent 0 times, event stays pending", async () => {
@@ -234,16 +246,21 @@ test("scenario 4a: the customer states a concrete project need -> sent once", as
   await s.run(NOW + 10 * MIN);
   assert.equal(s.sent.length, 1);
 });
-test("scenario 4b: the customer answers the stage and sends a drawing (image or file) -> sent once; the attachment alone is held", async () => {
+test("scenario 4b: the customer sends a drawing (image or file) -> held until a member of staff confirms it, then sent once", async () => {
+  // corrected 12-22 (second review): this used to assert that a stage answer after the attachment released the event. A stage answer says
+  // nothing about what the attachment is; only the staff note DRAWING_CONFIRMED written after the attachment does.
   for (const type of ["image", "document"]) {
     const s = scenario();
     assert.equal((await s.run(NOW)).held_unqualified, 1);
     s.say(NOW + MIN, type);
     assert.equal((await s.run(NOW + 2 * MIN)).held_unqualified, 1); // corrected 12-22: an attachment alone is not a drawing
-    assert.equal(s.sent.length, 0, type);
     s.say(NOW + 3 * MIN, "interactive", "Design stage [stage_design]");
-    assert.equal((await s.run(NOW + 5 * MIN)).delivered, 1);
-    await s.run(NOW + 10 * MIN);
+    assert.equal((await s.run(NOW + 5 * MIN)).held_unqualified, 1);
+    assert.equal(s.sent.length, 0, type);
+    s.note(NOW + 6 * MIN, "DRAWING_CONFIRMED");
+    const summary = await s.run(NOW + 10 * MIN);
+    assert.equal(summary.delivered, 1); assert.equal(summary.drawing_confirmed, 1);
+    await s.run(NOW + 15 * MIN);
     assert.equal(s.sent.length, 1, type);
   }
 });
@@ -251,10 +268,14 @@ test("scenario 5: after it was sent, more chat and more drawings never send it a
   const s = scenario();
   s.say(NOW + MIN, "interactive", "Renovation [stage_renovation]");
   s.say(NOW + MIN + 1, "document");
+  // corrected 12-22 (second review): stage + file no longer sends it; here the staff confirmation does
+  assert.equal((await s.run(NOW + 3 * MIN)).held_unqualified, 1);
+  s.note(NOW + 4 * MIN, "DRAWING_CONFIRMED");
   assert.equal((await s.run(NOW + 5 * MIN)).delivered, 1);
   s.say(NOW + 6 * MIN, "text", "Here is the villa floor plan, full KNX please quote");
   s.say(NOW + 7 * MIN, "document"); s.say(NOW + 8 * MIN, "image");
   s.say(NOW + 9 * MIN, "interactive", "Design stage [stage_design]");
+  s.note(NOW + 9 * MIN, "DRAWING_CONFIRMED"); // a second confirmation changes nothing
   for (const at of [NOW + 10 * MIN, NOW + 15 * MIN, NOW + 86400_000]) {
     const summary = await s.run(at);
     assert.equal(summary.delivered, 0); assert.equal(summary.examined, 0);
@@ -280,7 +301,10 @@ test("sender: qualifying on day 6 is still sent", async () => {
   await s.run(NOW + 5 * 86400_000);
   s.say(NOW + 6 * 86400_000 - MIN, "interactive", "Moved in [stage_moved_in]");
   s.say(NOW + 6 * 86400_000, "image");
-  assert.equal((await s.run(NOW + 6 * 86400_000 + MIN)).delivered, 1);
+  // corrected 12-22 (second review): stage + image used to be enough; now the typed place is what qualifies on day 6
+  assert.equal((await s.run(NOW + 6 * 86400_000 + MIN)).held_unqualified, 1);
+  s.say(NOW + 6 * 86400_000 + 2 * MIN, "text", "Al Furjan");
+  assert.equal((await s.run(NOW + 6 * 86400_000 + 3 * MIN)).delivered, 1);
 });
 test("sender: a failed message read holds the event, even past 7 days (no send, no parking)", async () => {
   const db = memoryDb({ events: [ev()], messages: [msg(NOW, "image")], failMessages: true });
@@ -314,7 +338,8 @@ async function sentCount(steps) {
   const s = scenario();
   let at = NOW;
   await s.run(at);
-  for (const [type, body] of steps) { at += 6 * MIN; s.say(at, type, body); at += MIN; await s.run(at); }
+  // ["note", text] is a member of staff writing a lead note; everything else is a message from the customer.
+  for (const [type, body] of steps) { at += 6 * MIN; if (type === "note") s.note(at, body); else s.say(at, type, body); at += MIN; await s.run(at); }
   for (const later of [at + 5 * MIN, at + 86400_000]) await s.run(later);
   return s.sent.length;
 }
@@ -387,15 +412,22 @@ test("review follow-up: resume as a verb, an affirmative request after a decline
   assert.equal(q([text(NEW_PREFILL), text("Can you arrange a site"), text("visit")]).reason, "project_need");
 });
 
-// ---- the second reviewer's 16 conversations (12-22 02:10), each run through the sender ----
-test("the reviewer's 16 conversations", async () => {
-  const PLAN = ["image", null];
+// ---- the second reviewer's 16 conversations (12-22 02:10), each run through the sender. The inputs are the reviewer's own, unchanged.
+// Reviewer's wording of each row (customer sends -> times LeadSubmitted must go out):
+//  1 只发广告预填句（Ref IB） 0 | 2 只选 Under construction 0 | 3 选施工阶段，6分钟后补 Dubai Hills Estate 1
+//  4 My new villa needs whole-villa wired KNX. Please quote. 1 | 5 发真实别墅平面图，重复发送，再说 Thank you 1
+//  6 选施工阶段后发 JVC 1 | 7 选施工阶段后发 Mirdif 1 | 8 选施工阶段后发 دبي 1 | 9 选施工阶段后发 Thank you 0
+//  10 选施工阶段后发 How much? 0 | 11 No quote needed, thank you. 0 | 12 只发与工程无关的照片 0 | 13 只发求职简历 CV.pdf 0
+//  14 只发 JVC 0 | 15 只发 Mirdif 0 | 16 只发 دبي 0
+const PLAN = ["image", null];     // a floor plan arrives as an image: only the type is stored
+const CONFIRM = ["note", "DRAWING_CONFIRMED"];
+test("the reviewer's 16 conversations (inputs unchanged)", async () => {
   const cases = [
-    [1, [], 0],                                                                          // only the pre-filled sentence (Ref IB)
-    [2, [STAGE], 0],                                                                     // only "Under construction"
+    [1, [], 0],
+    [2, [STAGE], 0],
     [3, [STAGE, ["text", "Dubai Hills Estate"]], 1],                                     // the place 6 minutes (one sender run) later
     [4, [["text", "My new villa needs whole-villa wired KNX. Please quote."]], 1],
-    [5, [["text", "Here is the floor plan of my villa"], PLAN, PLAN, ["text", "Thank you"]], 1], // a real plan (said so), sent twice, then thanks
+    // 5 is asserted in its own test below: the plan, the plan again, "Thank you" - nothing added to what the customer sends.
     [6, [STAGE, ["text", "JVC"]], 1],
     [7, [STAGE, ["text", "Mirdif"]], 1],
     [8, [STAGE, ["text", "دبي"]], 1],
@@ -403,16 +435,147 @@ test("the reviewer's 16 conversations", async () => {
     [10, [STAGE, ["text", "How much?"]], 0],
     [11, [["text", "No quote needed, thank you."]], 0],
     [12, [["image", null]], 0],                                                          // a photo, nothing else
-    [13, [["document", null]], 0],                                                       // a CV file, nothing else (file names are not stored)
+    [13, [["document", null]], 0],                                                       // CV.pdf, nothing else (file names are not stored)
     [14, [["text", "JVC"]], 0],
     [15, [["text", "Mirdif"]], 0],
     [16, [["text", "دبي"]], 0],
   ];
   for (const [n, steps, want] of cases) assert.equal(await sentCount(steps), want, `conversation ${n}`);
-  // 5 with the stage answer instead of words, and 13 with the customer naming the file
-  assert.equal(await sentCount([STAGE, PLAN, PLAN, ["text", "Thank you"]]), 1);
+});
+test("reviewer's conversation 5 and 'only the floor plan, sent twice': 0 before a person confirms, exactly 1 after, still 1 after repeats", async () => {
+  // 12-22: PR #636 had added the sentence "Here is the floor plan of my villa" to this conversation. That changed the reviewer's test and is
+  // taken back: the customer sends only the plan, the plan again, and "Thank you". The program stores only that an image arrived, so it
+  // cannot know it is a plan (conversation 12, an unrelated photo, looks the same). The reviewer's expected 1 is therefore reached in two
+  // steps, as agreed with the reviewer (02:31): 0 until a member of staff confirms the drawing, exactly 1 after, never a second one.
+  const s = scenario();
+  let at = NOW;
+  await s.run(at);
+  for (const [type, body] of [PLAN, PLAN, ["text", "Thank you"]]) { at += 6 * MIN; s.say(at, type, body); at += MIN; await s.run(at); }
+  for (const later of [at + 5 * MIN, at + 86400_000]) assert.equal((await s.run(later)).held_unqualified, 1);
+  assert.equal(s.sent.length, 0, "before the confirmation");
+  assert.equal(s.event().status, "pending"); assert.equal(s.event().attempts, 0);
+  at += 86400_000 + 30 * MIN;
+  s.note(at, "DRAWING_CONFIRMED");
+  const released = await s.run(at + MIN);
+  assert.equal(released.delivered, 1); assert.equal(released.drawing_confirmed, 1);
+  assert.equal(s.sent.length, 1, "after the confirmation"); assert.equal(s.sent[0].data[0].event_name, "LeadSubmitted");
+  // the customer sends the plan again, says thanks again, staff confirm again: still one
+  for (const [type, body] of [PLAN, ["text", "Thank you"], CONFIRM, PLAN]) { at += 6 * MIN; if (type === "note") s.note(at, body); else s.say(at, type, body); at += MIN; await s.run(at); }
+  await s.run(at + 86400_000);
+  assert.equal(s.sent.length, 1, "after repeats"); assert.equal(s.event().status, "delivered"); assert.equal(s.event().attempts, 1);
+  // the same through the step helper: plan twice -> 0; plan twice then the confirmation -> 1; with more repeats after it -> 1
+  assert.equal(await sentCount([PLAN, PLAN]), 0);
+  assert.equal(await sentCount([PLAN, PLAN, ["text", "Thank you"]]), 0);
+  assert.equal(await sentCount([PLAN, PLAN, CONFIRM]), 1);
+  assert.equal(await sentCount([PLAN, PLAN, ["text", "Thank you"], CONFIRM, PLAN, PLAN, ["text", "Thank you"], CONFIRM]), 1);
+});
+test("the reviewer's 3 added counter-examples (02:21): after the stage answer an unrelated photo, a CV, a request for the company profile -> 0", async () => {
+  assert.equal(await sentCount([STAGE, ["image", null]]), 0);      // 选施工阶段后发无关照片
+  assert.equal(await sentCount([STAGE, ["document", null]]), 0);   // 选施工阶段后发简历
+  // 选施工阶段后要求公司介绍 (the reviewer gave no exact sentence; several wordings, English and Arabic)
+  for (const body of ["Please send me your company profile", "Company profile please", "Can you introduce your company?", "Send me the company introduction", "I want to know about your company",
+    "Tell me more about NewMe", "share your portfolio and website", "أرسل لي ملف الشركة", "نبذة عن الشركة", "ممكن بروفايل الشركة"]) {
+    assert.equal(await sentCount([STAGE, ["text", body]]), 0, body);
+    assert.equal(isPlaceText(body), false, body);
+  }
+  // with the attachment as well, and in the other order
+  assert.equal(await sentCount([STAGE, ["text", "Please send me your company profile"], ["document", null]]), 0);
+  assert.equal(await sentCount([["image", null], STAGE]), 0);
+  assert.equal(await sentCount([STAGE, ["image", null], ["image", null], ["text", "Thank you"]]), 0);
   assert.equal(await sentCount([["document", null], ["text", "CV.pdf"]]), 0);
-  assert.equal(await sentCount([["image", null], ["image", null], ["text", "Thank you"]]), 0); // photos and thanks only: held, not sent
+  // a place after the request still qualifies through the words (rule 1), not through the attachment
+  assert.equal(await sentCount([STAGE, ["text", "Please send me your company profile"], ["text", "JVC"]]), 1);
+});
+test("what does not count as a drawing confirmation -> 0", async () => {
+  // the sales rating good, no confirmation
+  for (const quality of ["good", "normal"]) {
+    const s = scenario();
+    s.db.tables.leads[0].quality = quality;
+    s.say(NOW + MIN, "image"); s.say(NOW + 2 * MIN, "interactive", STAGE[1]);
+    for (const at of [NOW + 5 * MIN, NOW + 86400_000]) assert.equal((await s.run(at)).held_unqualified, 1);
+    assert.equal(s.sent.length, 0, quality);
+  }
+  // the customer types the word in the chat
+  assert.equal(await sentCount([PLAN, ["text", "DRAWING_CONFIRMED"]]), 0);
+  assert.equal(await sentCount([STAGE, PLAN, ["text", "DRAWING_CONFIRMED"], ["text", "drawing_confirmed"]]), 0);
+  for (const body of ["DRAWING_CONFIRMED", "drawing confirmed", "Drawings confirmed!"]) assert.equal(isPlaceText(body), false, body); // not an unknown place name either
+  // the confirmation was written before the attachment arrived
+  assert.equal(await sentCount([CONFIRM, PLAN]), 0);
+  assert.equal(await sentCount([CONFIRM, PLAN, PLAN, ["text", "Thank you"]]), 0);
+  // a confirmation with no attachment in the conversation at all
+  assert.equal(await sentCount([CONFIRM]), 0);
+  assert.equal(await sentCount([STAGE, CONFIRM]), 0);
+  // other words in the same note
+  for (const body of ["DRAWING_CONFIRMED by Tanya", "ok DRAWING_CONFIRMED", "DRAWING_CONFIRMED.", "DRAWING CONFIRMED", "DRAWING_CONFIRMED\nvilla in JVC", "not DRAWING_CONFIRMED", "DRAWING_CONFIRMED?", "DRAWING_CONFIRMEDX", "drawing confirmed"]) {
+    assert.equal(await sentCount([PLAN, ["note", body]]), 0, body);
+  }
+  // not a note (a logged call), a note with no author, a note on another lead, an outbound attachment, a video or voice message
+  for (const over of [{ contact_type: "call" }, { contact_type: "import_note" }, { user_id: null }, { lead_id: "l2" }]) {
+    const s = scenario();
+    s.say(NOW + MIN, "image"); s.note(NOW + 2 * MIN, "DRAWING_CONFIRMED", over);
+    assert.equal((await s.run(NOW + 5 * MIN)).held_unqualified, 1); assert.equal(s.sent.length, 0, JSON.stringify(over));
+  }
+  {
+    const s = scenario();
+    s.db.tables.whatsapp_message_events.push(msg(NOW + MIN, "image", null, "outbound"));
+    s.note(NOW + 2 * MIN, "DRAWING_CONFIRMED");
+    assert.equal((await s.run(NOW + 5 * MIN)).held_unqualified, 1); assert.equal(s.sent.length, 0);
+  }
+  for (const type of ["video", "audio", "sticker", "location"]) assert.equal(await sentCount([[type, null], CONFIRM]), 0, type);
+  // a note written at the very second the attachment arrived is not "after"
+  {
+    const s = scenario();
+    s.say(NOW + MIN, "document"); s.note(NOW + MIN, "DRAWING_CONFIRMED");
+    assert.equal((await s.run(NOW + 5 * MIN)).held_unqualified, 1); assert.equal(s.sent.length, 0);
+  }
+});
+test("what does count as a drawing confirmation -> exactly 1", async () => {
+  for (const body of ["DRAWING_CONFIRMED", "drawing_confirmed", "Drawing_Confirmed", "  DRAWING_CONFIRMED  ", "DRAWING_CONFIRMED\n"]) assert.equal(await sentCount([PLAN, ["note", body]]), 1, body);
+  assert.equal(await sentCount([["document", null], CONFIRM]), 1);
+  // an early (invalid) confirmation, then the plan, then a valid one; and a plan before and after one confirmation
+  assert.equal(await sentCount([CONFIRM, PLAN, CONFIRM]), 1);
+  assert.equal(await sentCount([PLAN, CONFIRM, PLAN, CONFIRM, PLAN]), 1);
+  // already sent through the words: a later plan and confirmation do not send a second one
+  assert.equal(await sentCount([STAGE, ["text", "JVC"], PLAN, CONFIRM]), 1);
+  // the confirmation stands even next to words that would not qualify
+  assert.equal(await sentCount([STAGE, PLAN, ["text", "Thank you"], CONFIRM]), 1);
+  assert.equal(isDrawingConfirmationNote({ contact_type: "note", user_id: "u", summary: "DRAWING_CONFIRMED", contact_time: "2026-12-22T00:00:00Z" }), true);
+  assert.equal(isDrawingConfirmationNote({ contact_type: "note", user_id: "", summary: "DRAWING_CONFIRMED" }), false);
+  const at = (t) => new Date(NOW + t).toISOString();
+  const image = { direction: "inbound", message_type: "image", body: null, occurred_at: at(0) };
+  const ok = { contact_type: "note", user_id: "u", summary: "DRAWING_CONFIRMED", contact_time: at(1) };
+  assert.equal(hasConfirmedDrawing([image], [ok]), true);
+  assert.equal(hasConfirmedDrawing([image], [{ ...ok, contact_time: at(-1) }]), false);
+  assert.equal(hasConfirmedDrawing([image], [{ ...ok, contact_time: null }]), false);
+  assert.equal(hasConfirmedDrawing([{ ...image, occurred_at: null }], [ok]), false); // no arrival time: cannot be "after"
+  assert.deepEqual(evaluateLeadQualification({ messages: [first, image], notes: [ok] }), { qualified: true, reason: "drawing_confirmed" });
+});
+test("sender: an attachment never confirmed is parked after 7 days; a failed note read holds; notes are read only when there is an attachment", async () => {
+  const s = scenario();
+  s.say(NOW + MIN, "interactive", STAGE[1]); s.say(NOW + 2 * MIN, "image");
+  assert.equal((await s.run(NOW + 6 * 86400_000)).held_unqualified, 1);
+  const summary = await s.run(NOW + 7 * 86400_000 + MIN);
+  assert.equal(summary.skipped_unqualified, 1); assert.equal(s.sent.length, 0);
+  assert.equal(s.event().status, "pending"); assert.equal(s.event().attempts, 5);
+  s.note(NOW + 8 * 86400_000, "DRAWING_CONFIRMED"); // too late: a parked event is not revived
+  await s.run(NOW + 8 * 86400_000 + MIN);
+  assert.equal(s.sent.length, 0);
+  // the note read fails: hold, even past 7 days (no send, no parking)
+  const db = memoryDb({ events: [ev()], messages: [msg(NOW, "image")], notes: [{ id: "n", lead_id: "l1", user_id: "u", contact_type: "note", summary: "DRAWING_CONFIRMED", contact_time: new Date(NOW + MIN).toISOString() }], failNotes: true });
+  const sent = [];
+  for (const at of [NOW + 5 * MIN, NOW + 9 * 86400_000]) {
+    const held = await sendWhatsAppCapiEvents(db, { execute: true, send: async (p) => { sent.push(p); }, clock: () => at });
+    assert.equal(held.held_unqualified, 1);
+  }
+  assert.equal(sent.length, 0); assert.equal(db.updates.length, 0);
+  // a conversation of words only never reads the notes
+  const words = scenario();
+  words.say(NOW + MIN, "interactive", STAGE[1]);
+  await words.run(NOW + 5 * MIN);
+  assert.equal(words.db.reads.includes("follow_up_logs"), false);
+  words.say(NOW + 6 * MIN, "image");
+  await words.run(NOW + 10 * MIN);
+  assert.equal(words.db.reads.includes("follow_up_logs"), true);
 });
 
 test("review follow-up 2: a refusal that takes back the request before it; resume with words in between", () => {
@@ -428,5 +591,9 @@ test("review follow-up 2: a refusal that takes back the request before it; resum
   for (const body of ["Please see the attached updated resume for my experience in home automation.", "sending you my latest resume, I install KNX in villas", "my updated resume"]) {
     assert.equal(q([text(NEW_PREFILL), text(body), file]).qualified, false, body);
   }
-  assert.equal(q([text(NEW_PREFILL), text("We will resume the villa KNX works, here is the floor plan"), file]).reason, "media");
+  // corrected 12-22 (second review): this asserted reason "media" (words + file). The file no longer counts without a staff confirmation;
+  // the sentence still qualifies, through its own words (villa + KNX = rule 3), and "resume" as a verb does not make it a job seeker.
+  assert.equal(q([text(NEW_PREFILL), text("We will resume the villa KNX works, here is the floor plan"), file]).reason, "project_need");
+  assert.equal(q([text(NEW_PREFILL), text("We will resume the works, here is the floor plan"), file]).qualified, false);
+  assert.equal(q([text(NEW_PREFILL), stage(), text("We will resume the villa KNX works, here is the floor plan"), file, text("JVC")]).reason, "stage_and_text");
 });

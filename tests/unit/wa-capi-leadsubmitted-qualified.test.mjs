@@ -845,6 +845,8 @@ test("review of #639: requests with 'your', questions about our experience, a ne
     assert.equal(hasExplicitProjectNeed(body), true, body);
     assert.equal(await sentCount([["text", body]]), 1, body);
   }
+  for (const body of ["I got a new villa and need a quotation", "I already have drawings, please arrange a site visit"]) assert.equal(hasExplicitProjectNeed(body), true, body);
+  assert.equal(hasExplicitProjectNeed("Already got quotation from another company"), false);
   for (const body of ["I don't think I need a quotation", "I do not think we need a site visit", "Your quotation was too expensive last year", "no project now, I live in Dubai"]) {
     assert.equal(hasExplicitProjectNeed(body), false, body);
     assert.equal(await sentCount([STAGE, ["text", body]]), 0, body);

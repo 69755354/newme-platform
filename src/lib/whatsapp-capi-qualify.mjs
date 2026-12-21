@@ -282,7 +282,7 @@ export function handwrittenText(message, templates = []) {
   return stripPrefill(message.body, templates);
 }
 
-const NOT_A_REQUEST = /\b(?:already|got|received|had|last\s+(?:year|time|month|week)|(?:an)?other\s+compan\w+|too\s+(?:expensive|high)|(?:your|their|his|her|the)\s+quot\w*\s+(?:was|is|were))\b/i;
+const NOT_A_REQUEST = /\b(?:got|received|have|had)\s+(?:an?\s+|the\s+|your\s+|my\s+|some\s+)?(?:\w+\s+)?quot\w*|\bquot\w*\s+from\s+(?:an)?other\b|\b(?:your|their|his|her|the)\s+quot\w*\s+(?:was|is|were)\b|\bquot\w*\s+(?:was|is|were)\s+too\b/i;
 /** True when hand-typed text (pre-filled sentence already removed) states a concrete project need. */
 export function hasExplicitProjectNeed(text) {
   if (typeof text !== "string" || !text.trim() || isJobSeekerText(text)) return false;

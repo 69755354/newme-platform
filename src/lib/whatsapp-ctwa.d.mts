@@ -14,4 +14,4 @@ export function normalizeWhatsAppPhoneKey(raw: unknown): string | null;
 export function extractWhatsAppAdEvents(payload: unknown, channels: PilotChannel[], now?: number): WhatsAppAdEvent[];
 export const MAX_MESSAGE_BODY: number;
 export function messageBody(message: unknown): string | null;
-export function messageBodyKind(type: string): "text" | "media" | "other";
+export function messageBodyKind(type: string, body?: string | null): "text" | "media" | "other";

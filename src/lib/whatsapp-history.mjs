@@ -87,7 +87,7 @@ export function extractWhatsAppHistory(payload, channels, now = Date.now()) {
               out.messages.push({
                 waba_id: channel.waba_id, phone_number_id: channel.phone_number_id, customer_phone: customer,
                 direction: outbound ? "outbound" : "inbound", message_id: message.id, message_type: message.type,
-                body: messageBody(message), body_kind: messageBodyKind(message.type), occurred_at: new Date(time).toISOString(),
+                body: messageBody(message), body_kind: messageBodyKind(message.type, messageBody(message)), occurred_at: new Date(time).toISOString(),
               });
             }
           }

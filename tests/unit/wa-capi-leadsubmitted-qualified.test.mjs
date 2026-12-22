@@ -862,3 +862,11 @@ test("review of #639: requests with 'your', questions about our experience, a ne
   const r = await sendWhatsAppCapiEvents(q2, { execute: true, send: async (p) => { out.push(p); }, clock: () => NOW });
   assert.equal(r.skipped_rated_bad, 1); assert.equal(out.length, 0);
 });
+test("second corpus (97 conversations written by a parallel review): Gulf and Egyptian words for the structure stage and 'still on the plan'; an Arabic supplier's pitch", async () => {
+  const T = (body) => ["text", body];
+  assert.equal(await sentCount([T("الفيلا لسا عظم، في الخوانيج")]), 1, "ADV-070");
+  assert.equal(await sentCount([T("el villa lessa 3adm"), T("fi Nad al Sheba 3, dubai")]), 1, "ADV-071");
+  assert.equal(await sentCount([T("الفيلا بعدها ع المخطط، ما بدينا بناء"), T("الأرض في الشامخة")]), 1, "ADV-072");
+  assert.equal(await sentCount([T("نحن مصنع مفاتيح ولوحات KNX في الشارقة، نورّد لمشاريع الفلل قيد الإنشاء بأفضل الأسعار"), T("ممكن نرسل لكم عرض سعر وكتالوج المنتجات؟"), ["document", null]]), 0, "ADV-080");
+  assert.equal(await sentCount([T("el villa lessa 3adm")]), 0); // the stage alone is still not enough
+});

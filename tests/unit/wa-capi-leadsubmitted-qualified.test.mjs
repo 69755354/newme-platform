@@ -903,3 +903,26 @@ test("final review 12-22: withdrawn enquiry, a single device, a general price qu
   ];
   for (const steps of yes) { assert.equal(judge(steps), true, JSON.stringify(steps)); assert.equal(await sentCount(steps), 1, JSON.stringify(steps)); }
 });
+test("independent review 12-22: dropping one item, a system with cameras in it, or a stated need with a budget is still a customer", () => {
+  const judge = (bodies) => evaluateLeadQualification({ messages: bodies.map((body) => ({ direction: "inbound", message_type: /^\[stage_/.test(body) ? "interactive" : "text", body })) }).qualified;
+  for (const bodies of [
+    ["I need KNX for my villa in JVC", "Curtains not required"], ["[stage_design]", "Al Barsha South", "Audio not needed"],
+    ["[stage_moved_in]", "Arabian Ranches 2", "Cameras not required, I have already"], ["I need KNX for my villa in JVC", "Not interested in audio, only lights and AC"],
+    ["Need full home automation for my villa", "I don't want it wireless"], ["Need quotation for KNX villa Dubai Hills", "Don't need it urgently"],
+    ["Please send quotation for my villa automation", "I don't need the visit, drawings are enough"], ["[stage_construction]", "Villa in Mirdif", "No need call, whatsapp only"],
+    ["ابي نظام سمارت كامل للفيلا", "ما ابي شي ثاني"], ["I want full automation for my villa", "غير مهتم بالستائر"],
+    ["[stage_construction]", "I just need lights, curtains, AC and cameras for my villa in JVC"], ["I just want smart home system with cameras for my new villa"],
+    ["[stage_construction]", "just want smart switches and sockets for my new villa in Al Barsha"], ["[stage_moved_in]", "Villa in Jumeirah Park. Just lighting, curtains and thermostat control"],
+    ["Need smart home for my villa. Only question, do you do cameras too?"], ["Quotation for smart home villa please, not only cameras"],
+    ["Only need a quotation for smart home villa, cameras included"], ["ابي سمارت هوم للفيلا مو بس كاميرات"],
+    ["I need full home automation for villa, my budget is 100k"], ["Need KNX for a villa under construction, budget around 150k"], ["I want smart home for villa, how much?"],
+    ["Looking for cost effective wired system for villa"], ["ابغى نظام ذكي للفيلا كم التكلفة"], ["I'm building a villa and want to know cost of smart home"],
+    ["We're building a new villa, how much is KNX?"], ["I just bought a villa, what's the price for automation"], ["I am constructing a house and need rates for KNX"],
+  ]) assert.equal(judge(bodies), true, bodies.join(" / "));
+  for (const bodies of [
+    ["I need KNX for my villa in JVC", "no need anymore, signed with another company"], ["I need KNX for my villa in JVC", "Not interested thanks"], ["I need KNX for my villa in JVC", "Cancel my request"],
+    ["I need KNX for my villa in JVC", "we went with another company"], ["ابي نظام سمارت كامل للفيلا", "خلاص ما ابي"],
+    ["I only need a smart lock for my apartment"], ["just one camera"], ["Just a doorbell for my villa in Mirdif, quotation please"], ["ابي بس قفل ذكي للشقة"], ["one smart plug only"],
+    ["What is the price of smart home for villa?"], ["How much smart home villa"], ["كم سعر السمارت هوم للفيلا"],
+  ]) assert.equal(judge(bodies), false, bodies.join(" / "));
+});

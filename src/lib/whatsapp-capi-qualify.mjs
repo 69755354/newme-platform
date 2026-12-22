@@ -214,11 +214,11 @@ export function withoutRefusals(typed) {
 // The customer takes the enquiry back in a later message (12-22 ruling: withdrawn before sending -> not sent). Only a withdrawal of the
 // enquiry itself: "do not call me" or "I don't want wireless" are not one.
 const WITHDRAWS = [
-  /\bno\s+(?:more\s+)?need\b(?!\s+(?:to|for)\b)/i, /\bnot\s+(?:interested|needed|required)\b/i, /\bno\s+longer\s+(?:need|want|interested|looking|require)\w*/i,
-  /\b(?:do\s*not|don['’`]?t|dont)\s+(?:need|want)\s+(?:it|this|that|anything|(?:an?\s+|the\s+|any\s+|your\s+)?(?:quot\w*|proposal|service|site\s+visit|visit))\b/i, /\b(?:do\s*not|don['’`]?t|dont)\s+(?:need|want)\s+(?:any\s*more|anymore)\b/i,
+  /\bno\s+(?:more\s+)?need\b(?=\s*(?:anymore|any\s*more|now|thanks|thank\s+you|sorry|already)?\s*(?:$|[.!?,\n]))/i, /\bnot\s+interested\b(?!\s+in\b)/i, /\bno\s+longer\s+(?:need|want|interested|looking|require)\w*/i,
+  /\b(?:do\s*not|don['’`]?t|dont)\s+(?:need|want)\s+(?:(?:it|this|that)(?=\s*(?:anymore|any\s*more|now|thanks|thank\s+you|sorry|already)?\s*(?:$|[.!?,\n]))|anything\b|(?:an?\s+|the\s+|any\s+|your\s+)?(?:quot\w*|proposal|service)\b)/i, /\b(?:do\s*not|don['’`]?t|dont)\s+(?:need|want)\s+(?:any\s*more|anymore)\b/i,
   /\b(?:already\s+)?(?:signed|went|gone|going|contracted|finali[sz]ed|agreed)\s+with\s+(?:an)?other\s+(?:company|supplier|contractor|vendor|one)\b/i, /\bfound\s+(?:an)?other\s+(?:company|supplier|contractor|vendor)\b/i,
   /\b(?:cancel|forget|ignore)\s+(?:it|this|that|my\s+(?:request|enquiry|inquiry|quot\w*))\b/i,
-  /غير\s*مهتم|(?:ما|مو|مش|لا)\s*(?:عاد|عدت)\s*(?:أحتاج|احتاج|أريد|اريد|ابي|أبي)|(?:ما|لا)\s*(?:أحتاج|احتاج|نحتاج|أريد|اريد|نريد|ابي|أبي)\s*(?:شي|شيء|عرض|خلاص|الحين|الآن)|خلاص\s*(?:ما|لا)\s*(?:ابي|أبي|أريد|اريد|احتاج|أحتاج)|(?:تعاقد|اتفق)(?:ت|نا)\s*مع\s*شرك(?:ة|ه)\s*(?:ثانية|ثانيه|اخرى|أخرى)/,
+  /غير\s*مهتم(?!\s*(?:ب|في))|(?:ما|مو|مش|لا)\s*(?:عاد|عدت)\s*(?:أحتاج|احتاج|أريد|اريد|ابي|أبي)|(?:ما|لا)\s*(?:أحتاج|احتاج|نحتاج|أريد|اريد|نريد|ابي|أبي)\s*(?:(?:شي|شيء)(?!\s*(?:ثاني|آخر|اخر|غير|زيادة))|عرض|خلاص|الحين|الآن)|خلاص\s*(?:ما|لا)\s*(?:ابي|أبي|أريد|اريد|احتاج|أحتاج)|(?:تعاقد|اتفق)(?:ت|نا)\s*مع\s*شرك(?:ة|ه)\s*(?:ثانية|ثانيه|اخرى|أخرى)/,
 ];
 // Buys a single device and says that is all (12-22 ruling: not a target project unless sales say the lead is valid).
 const DEVICE = "(?:door\\s*bells?|doorbells?|(?:door\\s+|smart\\s+)?locks?|cameras?|smart\\s+plugs?|plugs?|sockets?|bulbs?|thermostats?)";
@@ -226,10 +226,11 @@ const DEVICE_ONLY = [
   new RegExp(`\\b(?:only|just)\\b[^.!?\\n]{0,45}\\b${DEVICE}\\b`, "i"), new RegExp(`\\b(?:one|1|a\\s+single)\\s+(?:\\w+\\s+){0,3}${DEVICE}\\s+only\\b`, "i"),
   /(?:بس|فقط)\s+(?:\S+\s+){0,3}(?:قفل|جرس|كاميرا|كاميرات|فيش|لمبة|لمبات)|(?:قفل|جرس|كاميرا|لمبة)\s+(?:\S+\s+){0,2}(?:بس|فقط)(?![\u0621-\u064A])/,
 ];
-const WHOLE_JOB = /\b(?:knx|wired|wiring|whole|entire|full|automation)\b|سلكي|كامل/i;
+const WHOLE_JOB = /\b(?:knx|wired|wiring|whole|entire|full|automation|smart\s*(?:home|house|villa)s?|lights?|lighting|curtains?|blinds?|switch(?:es)?|audio)\b|سلكي|كامل|سمارت\s*هوم|[اإ]ضاء[ةه]|ستائر/i;
 // The customer's own property: a price question about it is a real enquiry, "price of smart home for villa" is not (12-22 ruling).
-const OWN_PROPERTY = /\b(?:my|our)\s+(?:\w+\s+){0,2}(?:villa|house|home|apartment|flat|penthouse|townhouse|building|office|property|project|place)\b|\b(?:i|we)\s+(?:have|own|bought|am\s+building|are\s+building)\b|(?:عندي|عندنا|فيلتي|فيلتنا|بيتي|بيتنا|منزلي|مشروعي|شقتي)/i;
+const OWN_PROPERTY = /\b(?:my|our)\s+(?:\w+\s+){0,2}(?:villa|house|home|apartment|flat|penthouse|townhouse|building|office|property|project|place)\b|\b(?:i|we)(?:\s*['’`]?(?:m|re|ve)|\s+am|\s+are|\s+have)?\s+(?:just\s+|recently\s+|already\s+)?(?:have|own|bought|got|building|constructing|renovating)\b|(?:عندي|عندنا|فيلتي|فيلتنا|بيتي|بيتنا|منزلي|مشروعي|شقتي)/i;
 
+const STATES_NEED = /\b(?:need|want|would\s+like|looking\s+for|require)\b(?!\s+to\s+know)|(?<![\u0621-\u064A])(?:ابي|أبي|ابغى|أبغى|ابغي|اريد|أريد|نريد|بدي|عايز|عاوز|محتاج)(?![\u0621-\u064A])(?!\s*(?:[اأ]عرف))/i;
 /** The typed messages after the customer's last withdrawal (all of them when nothing was withdrawn). typed: strings in time order. */
 export function afterWithdrawal(typed) {
   let from = 0;
@@ -340,7 +341,7 @@ export function hasExplicitProjectNeed(text) {
   if (typed.split(/[.!?؟;؛]+/).some((part) => REQUEST_WORDS.some((re) => re.test(part)) && !NOT_A_REQUEST.test(part))) return true;
   // "What is the price of smart home for villa": a general price question is not a need; about their own property or a named place it is.
   const general = !OWN_PROPERTY.test(typed) && !namesUaePlace(typed);
-  const asked = general ? typed.split(/([.!?؟\n;؛]+)/).filter((part) => !PRICE_QUESTION.some((re) => re.test(part))).join(" ") : typed;
+  const asked = general ? typed.split(/([.!?؟\n;؛]+)/).filter((part) => !PRICE_QUESTION.some((re) => re.test(part)) || STATES_NEED.test(part)).join(" ") : typed;
   // "your office", "your showroom building": our property, not the customer's
   let rest = asked.replace(/\b(?:your|ur)\s+(?:\w+\s+)?(?:office|building|villa|house|home|apartment)s?\b/gi, " "); let scope = false;
   for (const re of SCOPE_WORDS) rest = rest.replace(re, () => { scope = true; return " "; });

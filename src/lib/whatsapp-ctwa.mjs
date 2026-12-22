@@ -5,7 +5,7 @@ import { waPhoneKey } from "./lead-contact.mjs";
 // What is kept: the customer's phone number (needed to match or create the lead, exactly as the
 // CRM already stores it), the ad referral ids and, since S21, the text of text messages (`body`).
 // Media, reactions and other message kinds keep only a kind marker (`body_kind`). Ad body text,
-// captions and media links are never copied out of the webhook body.
+// captions and media links are never copied out of the webhook body. One exception: a voice note's media id (voiceMediaId).
 import { isWhatsAppEventFresh } from "./whatsapp-pilot.mjs";
 import { adIdFromRefCode } from "./whatsapp-ref-codes.mjs";
 
@@ -47,6 +47,17 @@ export function messageBodyKind(type, body) {
   if ((type === "interactive" || type === "button") && typeof body === "string" && body) return "text";
   return type === "text" ? "text" : MEDIA_TYPES.has(type) ? "media" : "other";
 }
+
+/**
+ * A voice note's media id (digits only), so the host job can fetch the recording once and turn it into text. Owner decision
+ * 2026-12-22: customers' voice notes are converted to text. Audio only; every other media kind still keeps a marker and nothing else.
+ */
+export function voiceMediaId(message) {
+  const id = message?.type === "audio" ? message.audio?.id : null;
+  return typeof id === "string" && /^[0-9]{5,32}$/.test(id) ? id : null;
+}
+/** What the row shows until the host job (newme-wa-voice) replaces it with the text. That job matches this exact prefix. */
+export const VOICE_PENDING_PREFIX = "[Voice message, converting to text] #";
 
 /** Meta's click id is a url-safe token; anything else is treated as absent. */
 export function normalizeCtwaClid(raw) {
@@ -135,6 +146,7 @@ export function extractWhatsAppAdEvents(payload, channels, now = Date.now()) {
           message_type: message.type,
           body,
           body_kind: messageBodyKind(message.type, body),
+          ...(voiceMediaId(message) ? { media_id: voiceMediaId(message) } : {}),
           occurred_at: new Date(time).toISOString(),
           profile_name: inbound ? names.get(customer) ?? null : null,
           referral,

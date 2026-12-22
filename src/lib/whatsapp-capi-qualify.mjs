@@ -69,6 +69,8 @@ const STAGE_WORDS = [
   // Arabic typed in Latin letters (Arabizi): under construction, design, finishing, renovation, "we are building"
   /\bta7t\s+(?:el|al|il)?\s*[ie]n(?:sh|ch)a(?:2|a|'|’)?\b/i, /\btaht\s+(?:el|al|il)?\s*[ie]nsha+\b/i, /\b(?:bl|bil|bel|fi|f)?\s*ta[sz]m[ie]+m\b/i, /\btash?t[ie]+b\b/i, /\bta[jg]d[ie]+d\b/i, /\btarm[ie]+m\b/i,
   /\b3am\s+n3am+[ae]r\b/i, /\bn3am+[ae]r\b/i, /\b(?:3am\s+)?nebni\b/i, /\bb[ie]na2\b/i,
+  // "still a shell" (structure stage: عظم / 3adm) and "still on the plan" (not started: ع المخطط)
+  /\b3a(?:dm|thm|6m|zm)\b/i, /(?<![\u0621-\u064A])عظم(?![\u0621-\u064A])/, /(?<![\u0621-\u064A])(?:ع|على|عل)\s*(?:ال)?مخطط(?![\u0621-\u064A])/,
   // Longest phrase first: the place text is what is left after these are removed, so a whole stage phrase must go in one piece.
   /(?:في\s*)?مرحلة\s*(?:ال)?(?:تصميم|إنشاء|انشاء|بناء|تجديد|ترميم|تشطيب|تشطيبات)/, /(?:قيد|تحت)\s*(?:الإنشاء|الانشاء|البناء|التجديد|الترميم|التشطيب)/,
   // "انشاء الله" is inshallah written as one word, not "construction"
@@ -134,6 +136,8 @@ const NOT_A_CUSTOMER = [
   /\b(?:send|share)\s+you\s+our\s+(?:catalog(?:ue)?|quotation|price\s*list|offer|company\s+profile)\b/i, /\bour\s+(?:catalog(?:ue)?|price\s*list)\s+and\s+quotation\b|\bour\s+catalog(?:ue)?\s+and\b/i,
   /\bnot\s+for\s+(?:any|a)\s+project\b/i, /\b(?:checking|check)\s+(?:the\s+)?market\s+(?:rates?|prices?)\b/i, /\b(?:also|too)\s+in\s+(?:the\s+)?(?:home\s+automation|smart\s+home|same)\s+(?:field|business|industry|line)\b/i,
   /\bcompare\s+with\s+ours\b/i, /\bsample\s+quotation\b/i,
+  // an Arabic supplier's pitch ("we are a factory ...", "we supply to ...", "may we send you a quotation and our catalogue")
+  /نحن\s+(?:مصنع|مصانع|مورد|موردين|موردون|شركة\s+توريد)|نور\u0651?د\s+ل|نرسل\s+لكم\s+(?:عرض|كتالوج)|كتالوج\s+(?:ال)?منتجات/,
   // says there is no project at all
   /\bno\s+(?:project|villa)\b/i, /\b(?:do\s*not|don['’`]?t|dont)\s+have\s+(?:an?|any)\s+(?:project|villa)\b/i,
   // contacted us without meaning to

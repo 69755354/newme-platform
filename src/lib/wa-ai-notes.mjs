@@ -3,6 +3,7 @@
 // The note is advisory: it lives only in `activities` (metadata.source = "ai_note"). It never touches leads.quality, stage,
 // owner, or anything sent to Meta. Pure helpers here so the route, the export script and the lead page share one definition.
 import { createHash, timingSafeEqual } from "node:crypto";
+import { VOICE_PENDING_PREFIX } from "./whatsapp-ctwa.mjs";
 
 export const AI_NOTE_SOURCE = "ai_note";
 export const AI_NOTE_LABEL = "AI 摘要（自动，仅供参考）";
@@ -85,9 +86,12 @@ export function selectQueue({ leads, conversations, events, notes = {}, now = Da
   const cutoff = now - QUEUE_LOOKBACK_DAYS * 86_400_000;
   const quiet = now - QUEUE_QUIET_MINUTES * 60_000;
   const byConv = new Map();
+  const waiting = new Set();
   for (const e of events) {
     const text = typeof e.body === "string" ? e.body.replace(/\s+/g, " ").trim() : "";
     if (!text) continue;
+    // A voice note still waiting for its text: hold the whole conversation, or the note's watermark would hide the text later (at most a day).
+    if (text.startsWith(VOICE_PENDING_PREFIX)) { if (now - Date.parse(e.occurred_at) < 86_400_000) waiting.add(e.conversation_id); continue; }
     const at = Date.parse(e.occurred_at);
     if (!Number.isFinite(at)) continue;
     if (!byConv.has(e.conversation_id)) byConv.set(e.conversation_id, []);
@@ -95,17 +99,20 @@ export function selectQueue({ leads, conversations, events, notes = {}, now = Da
   }
   const leadById = new Map(leads.map((l) => [l.id, l]));
   const perLead = new Map();
+  const held = new Set();
   for (const c of conversations) {
     const lead = leadById.get(c.lead_id);
     if (!lead || lead.archived) continue;
     const created = Date.parse(lead.created_at);
     if (!Number.isFinite(created) || created < cutoff) continue;
+    if (waiting.has(c.id)) { held.add(lead.id); continue; }
     const msgs = byConv.get(c.id) ?? [];
     if (!perLead.has(lead.id)) perLead.set(lead.id, []);
     perLead.get(lead.id).push(...msgs);
   }
   const out = [];
   for (const [leadId, all] of perLead) {
+    if (held.has(leadId)) continue;
     all.sort((a, b) => a.ms - b.ms);
     if (all.filter((m) => m.dir === "in").length < QUEUE_MIN_INBOUND) continue;
     const newest = all[all.length - 1].ms;

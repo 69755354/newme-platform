@@ -2,7 +2,7 @@
 // replayed webhook, a retry after a partial failure and concurrent deliveries all leave
 // one lead per customer phone (see record_whatsapp_ad_event in the S18 migration).
 import { notifyNewLead } from "./lead-intake-notify.mjs";
-import { normalizeWhatsAppPhoneKey } from "./whatsapp-ctwa.mjs";
+import { normalizeWhatsAppPhoneKey, VOICE_PENDING_PREFIX } from "./whatsapp-ctwa.mjs";
 
 export function organicLeadsEnabled(env = process.env) {
   return env.WHATSAPP_ORGANIC_LEADS_ENABLED !== "false";
@@ -61,6 +61,21 @@ async function pingNewLead(db, result) {
   }
 }
 
+// Voice notes: leave the media id on the stored row for the host job that converts it to text. Only an empty audio row is
+// touched, so a replayed delivery can never overwrite finished text. Best effort: a failure costs the text of one voice note
+// (staff still hear it on the phone) and must never fail or repeat lead intake. Returns false on failure.
+async function markVoiceNote(db, event) {
+  if (!event?.media_id) return true;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const { error } = await db.from("whatsapp_message_events").update({ body: `${VOICE_PENDING_PREFIX}${event.media_id}` })
+        .eq("waba_id", event.waba_id).eq("message_id", event.message_id).eq("message_type", "audio").is("body", null);
+      if (!error) return true;
+    } catch { /* one more try */ }
+  }
+  return false;
+}
+
 export async function recordWhatsAppAdEvents(db, events, { createOrganic = true, internalKeys } = {}) {
   // Default: the server's NEWME_WA_INTERNAL_NUMBERS list plus every staff phone on an OS profile. An explicit set (tests) is used as given.
   if (!internalKeys) { internalKeys = new Set(internalNumberKeys()); for (const k of await staffPhoneKeys(db)) internalKeys.add(k); }
@@ -70,7 +85,8 @@ export async function recordWhatsAppAdEvents(db, events, { createOrganic = true,
       // An internal number's chat is stored like any other, but can never create a lead or carry a click id (so no Meta event):
       // organic creation is off for it and its referral is dropped (the writer only creates an ad lead from a referral).
       const internal = internalKeys.size > 0 && internalKeys.has(normalizeWhatsAppPhoneKey(original?.customer_phone));
-      const event = internal ? { ...original, referral: null } : original;
+      const { media_id: mediaId, ...stored } = original;
+      const event = internal ? { ...stored, referral: null } : stored;
       const { data, error } = await db.rpc("record_whatsapp_ad_event", { p_event: event, p_create_organic: internal ? false : createOrganic });
       if (error) throw new Error("rpc_failed");
       summary.recorded++;
@@ -79,6 +95,7 @@ export async function recordWhatsAppAdEvents(db, events, { createOrganic = true,
       if (data?.attributed) summary.attributed++;
       if (data?.queued) summary.queued++;
       if (!(await pingNewLead(db, data))) summary.notify_failed = (summary.notify_failed ?? 0) + 1;
+      if (!(await markVoiceNote(db, { ...event, media_id: mediaId }))) summary.voice_failed = (summary.voice_failed ?? 0) + 1;
     } catch {
       summary.failed++;
     }

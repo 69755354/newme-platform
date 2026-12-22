@@ -69,6 +69,12 @@ const STAGE_WORDS = [
   // Arabic typed in Latin letters (Arabizi): under construction, design, finishing, renovation, "we are building"
   /\bta7t\s+(?:el|al|il)?\s*[ie]n(?:sh|ch)a(?:2|a|'|’)?\b/i, /\btaht\s+(?:el|al|il)?\s*[ie]nsha+\b/i, /\b(?:bl|bil|bel|fi|f)?\s*ta[sz]m[ie]+m\b/i, /\btash?t[ie]+b\b/i, /\bta[jg]d[ie]+d\b/i, /\btarm[ie]+m\b/i,
   /\b3am\s+n3am+[ae]r\b/i, /\bn3am+[ae]r\b/i, /\b(?:3am\s+)?nebni\b/i, /\bb[ie]na2\b/i,
+  // the stage in the customer's own words: handover, planning to build, living there for years (12-22 ruling)
+  /\bhand(?:ing|ed)?[\s-]*over\b/i, /\b(?:will|plan(?:ning)?\s+to|going\s+to|want\s+to|about\s+to|start(?:ing)?\s+to)\s+(?:start\s+)?build(?:ing)?\b/i,
+  /\b(?:been\s+)?(?:living|lived)\s+(?:here|there|in\s+it|in\s+(?:the|this|our|my)\s+(?:villa|house|home))\b/i,
+  /(?:استلام|استلمت|بستلم|نستلم|تسليم)\s*(?:ال)?(?:فيلا|بيت|منزل|شقة|مفتاح|مفاتيح|الشهر|شهر)/, /(?:ناوي|ناوين|بنبدأ|ببدأ|نخطط)\s+(?:ا|أ|ن|ال)?(?:بني|بناء|نبني)/,
+  // "still a shell" (structure stage: عظم / 3adm) and "still on the plan" (not started: ع المخطط)
+  /\b3a(?:dm|thm|6m|zm)\b/i, /(?<![\u0621-\u064A])عظم(?![\u0621-\u064A])/, /(?<![\u0621-\u064A])(?:ع|على|عل)\s*(?:ال)?مخطط(?![\u0621-\u064A])/,
   // Longest phrase first: the place text is what is left after these are removed, so a whole stage phrase must go in one piece.
   /(?:في\s*)?مرحلة\s*(?:ال)?(?:تصميم|إنشاء|انشاء|بناء|تجديد|ترميم|تشطيب|تشطيبات)/, /(?:قيد|تحت)\s*(?:الإنشاء|الانشاء|البناء|التجديد|الترميم|التشطيب)/,
   // "انشاء الله" is inshallah written as one word, not "construction"
@@ -134,6 +140,8 @@ const NOT_A_CUSTOMER = [
   /\b(?:send|share)\s+you\s+our\s+(?:catalog(?:ue)?|quotation|price\s*list|offer|company\s+profile)\b/i, /\bour\s+(?:catalog(?:ue)?|price\s*list)\s+and\s+quotation\b|\bour\s+catalog(?:ue)?\s+and\b/i,
   /\bnot\s+for\s+(?:any|a)\s+project\b/i, /\b(?:checking|check)\s+(?:the\s+)?market\s+(?:rates?|prices?)\b/i, /\b(?:also|too)\s+in\s+(?:the\s+)?(?:home\s+automation|smart\s+home|same)\s+(?:field|business|industry|line)\b/i,
   /\bcompare\s+with\s+ours\b/i, /\bsample\s+quotation\b/i,
+  // an Arabic supplier's pitch ("we are a factory ...", "we supply to ...", "may we send you a quotation and our catalogue")
+  /نحن\s+(?:مصنع|مصانع|مورد|موردين|موردون|شركة\s+توريد)|نور\u0651?د\s+ل|نرسل\s+لكم\s+(?:عرض|كتالوج)|كتالوج\s+(?:ال)?منتجات/,
   // says there is no project at all
   /\bno\s+(?:project|villa)\b/i, /\b(?:do\s*not|don['’`]?t|dont)\s+have\s+(?:an?|any)\s+(?:project|villa)\b/i,
   // contacted us without meaning to
@@ -174,6 +182,7 @@ const declines = (part) => REFUSAL.some((re) => re.test(part));
 // A refusal with no object of its own ("no longer need it", "not now", "not needed anymore") refers to what was said just before.
 const RETRACTS = /\b(?:it|that|this|them|one|anymore|any\s+more|any\s+longer|no\s+longer|not\s+now|not\s+(?:needed|required|necessary))\b|(?:^|[^\u0621-\u064A])(?:الآن|الان|حاليا|حالياً)(?:$|[^\u0621-\u064A])/i;
 const AFFIRMS = /\b(?:i|we)\s+(?:want|need|would\s+like|prefer)\b|\bplease\s+(?:send|share|quote)\b|(?<![\u0621-\u064A])(?:ابي|أبي|ابغى|أبغى|ابغي|اريد|أريد|نريد|بدي|عايز|عاوز|محتاج)(?![\u0621-\u064A])/gi;
+const AFFIRMS_ONCE = new RegExp(AFFIRMS.source, "i");
 /** The typed text without the parts that decline. Text without any refusal comes back unchanged (spacing between messages matters to the need rule). */
 export function withoutRefusals(typed) {
   if (typeof typed !== "string") return "";
@@ -202,6 +211,45 @@ export function withoutRefusals(typed) {
   }
   return out.replace(/[ \t]+/g, " ").trim();
 }
+// The customer takes the enquiry back in a later message (12-22 ruling: withdrawn before sending -> not sent). Only a withdrawal of the
+// enquiry itself: "do not call me" or "I don't want wireless" are not one.
+const WITHDRAWS = [
+  /\bno\s+(?:more\s+)?need\b(?=\s*(?:anymore|any\s*more|now|thanks|thank\s+you|sorry|already)?\s*(?:$|[.!?,\n]))/i, /\bnot\s+interested\b(?!\s+in\b)/i, /\bno\s+longer\s+(?:need|want|interested|looking|require)\w*/i,
+  /\b(?:do\s*not|don['’`]?t|dont)\s+(?:need|want)\s+(?:(?:it|this|that)(?=\s*(?:anymore|any\s*more|now|thanks|thank\s+you|sorry|already)?\s*(?:$|[.!?,\n]))|anything\b|(?:an?\s+|the\s+|any\s+|your\s+)?(?:quot\w*|proposal|service)\b)/i, /\b(?:do\s*not|don['’`]?t|dont)\s+(?:need|want)\s+(?:any\s*more|anymore)\b/i,
+  /\b(?:already\s+)?(?:signed|went|gone|going|contracted|finali[sz]ed|agreed)\s+with\s+(?:an)?other\s+(?:company|supplier|contractor|vendor|one)\b/i, /\bfound\s+(?:an)?other\s+(?:company|supplier|contractor|vendor)\b/i,
+  /\b(?:cancel|forget|ignore)\s+(?:it|this|that|my\s+(?:request|enquiry|inquiry|quot\w*))\b/i,
+  /غير\s*مهتم(?!\s*(?:ب|في))|(?:ما|مو|مش|لا)\s*(?:عاد|عدت)\s*(?:أحتاج|احتاج|أريد|اريد|ابي|أبي)|(?:ما|لا)\s*(?:أحتاج|احتاج|نحتاج|أريد|اريد|نريد|ابي|أبي)\s*(?:(?:شي|شيء)(?!\s*(?:ثاني|آخر|اخر|غير|زيادة))|عرض|خلاص|الحين|الآن)|خلاص\s*(?:ما|لا)\s*(?:ابي|أبي|أريد|اريد|احتاج|أحتاج)|(?:تعاقد|اتفق)(?:ت|نا)\s*مع\s*شرك(?:ة|ه)\s*(?:ثانية|ثانيه|اخرى|أخرى)/,
+];
+// Buys a single device and says that is all (12-22 ruling: not a target project unless sales say the lead is valid).
+const DEVICE = "(?:door\\s*bells?|doorbells?|(?:door\\s+|smart\\s+)?locks?|cameras?|smart\\s+plugs?|plugs?|sockets?|bulbs?|thermostats?)";
+const DEVICE_ONLY = [
+  new RegExp(`\\b(?:only|just)\\b[^.!?\\n]{0,45}\\b${DEVICE}\\b`, "i"), new RegExp(`\\b(?:one|1|a\\s+single)\\s+(?:\\w+\\s+){0,3}${DEVICE}\\s+only\\b`, "i"),
+  /(?:بس|فقط)\s+(?:\S+\s+){0,3}(?:قفل|جرس|كاميرا|كاميرات|فيش|لمبة|لمبات)|(?:قفل|جرس|كاميرا|لمبة)\s+(?:\S+\s+){0,2}(?:بس|فقط)(?![\u0621-\u064A])/,
+];
+const WHOLE_JOB = /\b(?:knx|wired|wiring|whole|entire|full|automation|smart\s*(?:home|house|villa)s?|lights?|lighting|curtains?|blinds?|switch(?:es)?|audio)\b|سلكي|كامل|سمارت\s*هوم|[اإ]ضاء[ةه]|ستائر/i;
+// The customer's own property: a price question about it is a real enquiry, "price of smart home for villa" is not (12-22 ruling).
+const OWN_PROPERTY = /\b(?:my|our)\s+(?:\w+\s+){0,2}(?:villa|house|home|apartment|flat|penthouse|townhouse|building|office|property|project|place)\b|\b(?:i|we)(?:\s*['’`]?(?:m|re|ve)|\s+am|\s+are|\s+have)?\s+(?:just\s+|recently\s+|already\s+)?(?:have|own|bought|got|building|constructing|renovating)\b|(?:عندي|عندنا|فيلتي|فيلتنا|بيتي|بيتنا|منزلي|مشروعي|شقتي)/i;
+
+const STATES_NEED = /\b(?:need|want|would\s+like|looking\s+for|require)\b(?!\s+to\s+know)|(?<![\u0621-\u064A])(?:ابي|أبي|ابغى|أبغى|ابغي|اريد|أريد|نريد|بدي|عايز|عاوز|محتاج)(?![\u0621-\u064A])(?!\s*(?:[اأ]عرف))/i;
+/** The typed messages after the customer's last withdrawal (all of them when nothing was withdrawn). typed: strings in time order. */
+export function afterWithdrawal(typed) {
+  let from = 0;
+  typed.forEach((text, i) => {
+    if (!WITHDRAWS.some((re) => re.test(text))) return;
+    // the same message still asks for something ("I don't need it for the office, please quote the villa"): not a withdrawal
+    const rest = text.split(PART_BREAK).filter((part) => part && !WITHDRAWS.some((re) => re.test(part)) && !declines(part)).join(" ");
+    if (REQUEST_WORDS.some((re) => re.test(rest)) || AFFIRMS_ONCE.test(rest) || namesUaePlace(rest)) return;
+    from = i + 1;
+  });
+  return typed.slice(from);
+}
+/** True when the customer says a single device is all they want and nothing they ask for is a whole-property job. */
+export function wantsOnlyADevice(typed) {
+  if (typeof typed !== "string" || !DEVICE_ONLY.some((re) => re.test(typed))) return false;
+  const wanted = typed.split(/[.!?؟\n,;،؛]+/).filter((part) => !declines(part) && !/\b(?:no|not|without)\b/i.test(part));
+  return !wanted.some((part) => WHOLE_JOB.test(part));
+}
+
 /** True when the customer is looking for a job, not for a project. */
 export function isJobSeekerText(typed) {
   return typeof typed === "string" && (JOB_SEEKER.some((re) => re.test(typed)) || NOT_A_CUSTOMER.some((re) => re.test(typed)));
@@ -291,8 +339,11 @@ export function hasExplicitProjectNeed(text) {
   // A request is judged sentence by sentence: "Already got a quotation from another company", "Your quotation was too expensive" are
   // about a quotation that exists, not a request for one.
   if (typed.split(/[.!?؟;؛]+/).some((part) => REQUEST_WORDS.some((re) => re.test(part)) && !NOT_A_REQUEST.test(part))) return true;
+  // "What is the price of smart home for villa": a general price question is not a need; about their own property or a named place it is.
+  const general = !OWN_PROPERTY.test(typed) && !namesUaePlace(typed);
+  const asked = general ? typed.split(/([.!?؟\n;؛]+)/).filter((part) => !PRICE_QUESTION.some((re) => re.test(part)) || STATES_NEED.test(part)).join(" ") : typed;
   // "your office", "your showroom building": our property, not the customer's
-  let rest = typed.replace(/\b(?:your|ur)\s+(?:\w+\s+)?(?:office|building|villa|house|home|apartment)s?\b/gi, " "); let scope = false;
+  let rest = asked.replace(/\b(?:your|ur)\s+(?:\w+\s+)?(?:office|building|villa|house|home|apartment)s?\b/gi, " "); let scope = false;
   for (const re of SCOPE_WORDS) rest = rest.replace(re, () => { scope = true; return " "; });
   return scope && PROPERTY_WORDS.some((re) => { re.lastIndex = 0; return re.test(rest); });
 }
@@ -319,15 +370,20 @@ export function salesFeedbackVerdict({ lead = null, hasQualifiedEvent = false } 
 
 /**
  * Judge the customer's own words (used only while sales have not said anything).
- * messages: [{direction, message_type, body}] for the lead's conversation(s); templates: extra pre-filled sentences.
+ * messages: [{direction, message_type, body}] for the lead's conversation(s), oldest first; templates: extra pre-filled sentences.
  * Returns { qualified, reason } where reason is stage_and_text | project_need | none. Attachments are ignored.
  */
 export function evaluateLeadQualification({ messages = [], templates = [] } = {}) {
   const inbound = (messages || []).filter(isInbound);
   const typedOf = new Map();
   for (const m of inbound) { const typed = handwrittenText(m, templates); if (typed) typedOf.set(m, typed); }
-  const allTyped = [...typedOf.values()].join(" \n ");
-  if (isJobSeekerText(allTyped)) return { qualified: false, reason: "none" };
+  const everything = [...typedOf.values()];
+  if (isJobSeekerText(everything.join(" \n "))) return { qualified: false, reason: "none" };
+  // A later "no need, signed with another company" takes back what was asked before it; what comes after it counts again.
+  const kept = afterWithdrawal(everything);
+  for (const m of [...typedOf.keys()].slice(0, everything.length - kept.length)) typedOf.delete(m);
+  const allTyped = kept.join(" \n ");
+  if (wantsOnlyADevice(allTyped)) return { qualified: false, reason: "none" };
   const stageMessages = inbound.filter(isStageAnswer);
   // Rule 1: a place counts only together with a stage answer.
   if (stageMessages.length) {

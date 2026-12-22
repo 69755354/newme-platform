@@ -71,5 +71,6 @@ test("the AI note waits until every voice note has its text", () => {
   const args = { leads: [{ id: "11111111-1111-4111-8111-111111111111", created_at: at(100), archived: false }], conversations: [{ id: "k", lead_id: "11111111-1111-4111-8111-111111111111" }], now };
   const base = [{ conversation_id: "k", direction: "inbound", body: "Hello", occurred_at: at(90) }, { conversation_id: "k", direction: "inbound", body: "Villa", occurred_at: at(80) }];
   assert.equal(selectQueue({ ...args, events: [...base, { conversation_id: "k", direction: "inbound", body: `${VOICE_PENDING_PREFIX}123456`, occurred_at: at(70) }] }).length, 0);
+  assert.equal(selectQueue({ ...args, events: [...base, { conversation_id: "k", direction: "inbound", body: `${VOICE_PENDING_PREFIX}123456`, occurred_at: at(1500) }] }).length, 1);
   assert.equal(selectQueue({ ...args, events: [...base, { conversation_id: "k", direction: "inbound", body: "[Voice message, Arabic] I need curtains", occurred_at: at(70) }] }).length, 1);
 });

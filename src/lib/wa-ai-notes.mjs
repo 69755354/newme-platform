@@ -90,8 +90,8 @@ export function selectQueue({ leads, conversations, events, notes = {}, now = Da
   for (const e of events) {
     const text = typeof e.body === "string" ? e.body.replace(/\s+/g, " ").trim() : "";
     if (!text) continue;
-    // A voice note still waiting for its text: hold the whole conversation, or the note's watermark would hide the text later.
-    if (text.startsWith(VOICE_PENDING_PREFIX)) { waiting.add(e.conversation_id); continue; }
+    // A voice note still waiting for its text: hold the whole conversation, or the note's watermark would hide the text later (at most a day).
+    if (text.startsWith(VOICE_PENDING_PREFIX)) { if (now - Date.parse(e.occurred_at) < 86_400_000) waiting.add(e.conversation_id); continue; }
     const at = Date.parse(e.occurred_at);
     if (!Number.isFinite(at)) continue;
     if (!byConv.has(e.conversation_id)) byConv.set(e.conversation_id, []);

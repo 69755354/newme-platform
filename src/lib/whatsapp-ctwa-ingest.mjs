@@ -94,8 +94,8 @@ export async function recordWhatsAppAdEvents(db, events, { createOrganic = true,
       if (data?.lead_created) summary.leads_created++;
       if (data?.attributed) summary.attributed++;
       if (data?.queued) summary.queued++;
-      if (!(await markVoiceNote(db, { ...event, media_id: mediaId }))) summary.voice_failed = (summary.voice_failed ?? 0) + 1;
       if (!(await pingNewLead(db, data))) summary.notify_failed = (summary.notify_failed ?? 0) + 1;
+      if (!(await markVoiceNote(db, { ...event, media_id: mediaId }))) summary.voice_failed = (summary.voice_failed ?? 0) + 1;
     } catch {
       summary.failed++;
     }

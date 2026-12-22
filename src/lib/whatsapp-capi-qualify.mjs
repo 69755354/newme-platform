@@ -141,7 +141,7 @@ const NOT_A_CUSTOMER = [
   /\bnot\s+for\s+(?:any|a)\s+project\b/i, /\b(?:checking|check)\s+(?:the\s+)?market\s+(?:rates?|prices?)\b/i, /\b(?:also|too)\s+in\s+(?:the\s+)?(?:home\s+automation|smart\s+home|same)\s+(?:field|business|industry|line)\b/i,
   /\bcompare\s+with\s+ours\b/i, /\bsample\s+quotation\b/i,
   // an Arabic supplier's pitch ("we are a factory ...", "we supply to ...", "may we send you a quotation and our catalogue")
-  /نحن\s+(?:مصنع|مصانع|مورد|موردين|موردون|شركة\s+توريد)|نور\u0651?د\s+ل|نرسل\s+لكم\s+(?:عرض|كتالوج)|كتالوج\s+(?:ال)?منتجات/,
+  /نحن\s+(?:مصنع|مصانع|مورد|موردين|موردون|شركة\s+توريد)|نور\u0651?د\s+ل|نرسل\s+لكم\s+(?:عرض|كتالوج)|(?:نقدم|نعرض|ارسل|أرسل)\s+لكم\s+(?:\S+\s+)?كتالوج/,
   // says there is no project at all
   /\bno\s+(?:project|villa)\b/i, /\b(?:do\s*not|don['’`]?t|dont)\s+have\s+(?:an?|any)\s+(?:project|villa)\b/i,
   // contacted us without meaning to
@@ -217,15 +217,18 @@ const WITHDRAWS = [
   /\bno\s+(?:more\s+)?need\b(?=\s*(?:anymore|any\s*more|now|thanks|thank\s+you|sorry|already)?\s*(?:$|[.!?,\n]))/i, /\bnot\s+interested\b(?!\s+in\b)/i, /\bno\s+longer\s+(?:need|want|interested|looking|require)\w*/i,
   /\b(?:do\s*not|don['’`]?t|dont)\s+(?:need|want)\s+(?:(?:it|this|that)(?=\s*(?:anymore|any\s*more|now|thanks|thank\s+you|sorry|already)?\s*(?:$|[.!?,\n]))|anything\b|(?:an?\s+|the\s+|any\s+|your\s+)?(?:quot\w*|proposal|service)\b)/i, /\b(?:do\s*not|don['’`]?t|dont)\s+(?:need|want)\s+(?:any\s*more|anymore)\b/i,
   /\b(?:already\s+)?(?:signed|went|gone|going|contracted|finali[sz]ed|agreed)\s+with\s+(?:an)?other\s+(?:company|supplier|contractor|vendor|one)\b/i, /\bfound\s+(?:an)?other\s+(?:company|supplier|contractor|vendor)\b/i,
+  /\bno\s+(?:more\s+)?(?:quot\w*|proposal|offer)\s+(?:is\s+)?(?:needed|required|necessary)\b/i, /\bplease\s+(?:ignore|disregard|forget)\b(?=\s*(?:$|[.!?,\n]))/i,
+  /\bcancel(?:l?ed)\s+(?:the|this|our|my|his|her)\s+(?:\w+\s+)?(?:plan|project|villa|work|idea)\b/i, /\b(?:plan|project)\s+(?:is|was|has\s+been|got)\s+cancel(?:l?ed)\b/i,
   /\b(?:cancel|forget|ignore)\s+(?:it|this|that|my\s+(?:request|enquiry|inquiry|quot\w*))\b/i,
   /غير\s*مهتم(?!\s*(?:ب|في))|(?:ما|مو|مش|لا)\s*(?:عاد|عدت)\s*(?:أحتاج|احتاج|أريد|اريد|ابي|أبي)|(?:ما|لا)\s*(?:أحتاج|احتاج|نحتاج|أريد|اريد|نريد|ابي|أبي)\s*(?:(?:شي|شيء)(?!\s*(?:ثاني|آخر|اخر|غير|زيادة))|عرض|خلاص|الحين|الآن)|خلاص\s*(?:ما|لا)\s*(?:ابي|أبي|أريد|اريد|احتاج|أحتاج)|(?:تعاقد|اتفق)(?:ت|نا)\s*مع\s*شرك(?:ة|ه)\s*(?:ثانية|ثانيه|اخرى|أخرى)/,
 ];
 // Buys a single device and says that is all (12-22 ruling: not a target project unless sales say the lead is valid).
 const DEVICE = "(?:door\\s*bells?|doorbells?|(?:door\\s+|smart\\s+)?locks?|cameras?|smart\\s+plugs?|plugs?|sockets?|bulbs?|thermostats?)";
 const DEVICE_ONLY = [
-  new RegExp(`\\b(?:only|just)\\b[^.!?\\n]{0,45}\\b${DEVICE}\\b`, "i"), new RegExp(`\\b(?:one|1|a\\s+single)\\s+(?:\\w+\\s+){0,3}${DEVICE}\\s+only\\b`, "i"),
+  new RegExp(`\\b(?:only|just)\\b(?!\\s+(?:question|asking|wondering|checking))[^.!?\\n]{0,45}\\b${DEVICE}\\b`, "i"), new RegExp(`\\b(?:one|1|a\\s+single)\\s+(?:\\w+\\s+){0,3}${DEVICE}\\s+only\\b`, "i"),
   /(?:بس|فقط)\s+(?:\S+\s+){0,3}(?:قفل|جرس|كاميرا|كاميرات|فيش|لمبة|لمبات)|(?:قفل|جرس|كاميرا|لمبة)\s+(?:\S+\s+){0,2}(?:بس|فقط)(?![\u0621-\u064A])/,
 ];
+const ONE_DEVICE = new RegExp(`\\b(?:only|just)\\s+(?:need|want|looking\\s+for|require)?\\s*(?:one|1|a\\s+single)\\s+(?:\\w+\\s+){0,2}${DEVICE}(?=\\s*(?:for\\b|please|quot|$|[.!?\\n]))`, "i");
 const WHOLE_JOB = /\b(?:knx|wired|wiring|whole|entire|full|automation|smart\s*(?:home|house|villa)s?|lights?|lighting|curtains?|blinds?|switch(?:es)?|audio)\b|سلكي|كامل|سمارت\s*هوم|[اإ]ضاء[ةه]|ستائر/i;
 // The customer's own property: a price question about it is a real enquiry, "price of smart home for villa" is not (12-22 ruling).
 const OWN_PROPERTY = /\b(?:my|our)\s+(?:\w+\s+){0,2}(?:villa|house|home|apartment|flat|penthouse|townhouse|building|office|property|project|place)\b|\b(?:i|we)(?:\s*['’`]?(?:m|re|ve)|\s+am|\s+are|\s+have)?\s+(?:just\s+|recently\s+|already\s+)?(?:have|own|bought|got|building|constructing|renovating)\b|(?:عندي|عندنا|فيلتي|فيلتنا|بيتي|بيتنا|منزلي|مشروعي|شقتي)/i;
@@ -238,7 +241,7 @@ export function afterWithdrawal(typed) {
     if (!WITHDRAWS.some((re) => re.test(text))) return;
     // the same message still asks for something ("I don't need it for the office, please quote the villa"): not a withdrawal
     const rest = text.split(PART_BREAK).filter((part) => part && !WITHDRAWS.some((re) => re.test(part)) && !declines(part)).join(" ");
-    if (REQUEST_WORDS.some((re) => re.test(rest)) || AFFIRMS_ONCE.test(rest) || namesUaePlace(rest)) return;
+    if (REQUEST_WORDS.some((re) => re.test(rest)) || AFFIRMS_ONCE.test(rest)) return;
     from = i + 1;
   });
   return typed.slice(from);
@@ -246,6 +249,9 @@ export function afterWithdrawal(typed) {
 /** True when the customer says a single device is all they want and nothing they ask for is a whole-property job. */
 export function wantsOnlyADevice(typed) {
   if (typeof typed !== "string" || !DEVICE_ONLY.some((re) => re.test(typed))) return false;
+  // one named device stays one device whatever its technology ("only one KNX thermostat")
+  const one = ONE_DEVICE.exec(typed);
+  if (one && !WHOLE_JOB.test(typed.replace(one[0], " ").split(/[.!?؟\n,;،؛]+/).filter((part) => !declines(part) && !/\b(?:no|not|without)\b/i.test(part)).join(" "))) return true;
   const wanted = typed.split(/[.!?؟\n,;،؛]+/).filter((part) => !declines(part) && !/\b(?:no|not|without)\b/i.test(part));
   return !wanted.some((part) => WHOLE_JOB.test(part));
 }
@@ -381,10 +387,13 @@ export function evaluateLeadQualification({ messages = [], templates = [] } = {}
   if (isJobSeekerText(everything.join(" \n "))) return { qualified: false, reason: "none" };
   // A later "no need, signed with another company" takes back what was asked before it; what comes after it counts again.
   const kept = afterWithdrawal(everything);
-  for (const m of [...typedOf.keys()].slice(0, everything.length - kept.length)) typedOf.delete(m);
+  let withdrawnAt = -1;
+  for (const m of [...typedOf.keys()].slice(0, everything.length - kept.length)) { withdrawnAt = inbound.indexOf(m); typedOf.delete(m); }
   const allTyped = kept.join(" \n ");
   if (wantsOnlyADevice(allTyped)) return { qualified: false, reason: "none" };
-  const stageMessages = inbound.filter(isStageAnswer);
+  // the withdrawal takes the stage answer before it along: a place alone after "cancel" is not a new enquiry
+  const lastWithdrawn = kept.length < everything.length ? withdrawnAt : -1;
+  const stageMessages = inbound.filter((m, i) => i > lastWithdrawn && isStageAnswer(m));
   // Rule 1: a place counts only together with a stage answer.
   if (stageMessages.length) {
     for (const [m, typed] of typedOf) {

@@ -926,3 +926,23 @@ test("independent review 12-22: dropping one item, a system with cameras in it, 
     ["What is the price of smart home for villa?"], ["How much smart home villa"], ["كم سعر السمارت هوم للفيلا"],
   ]) assert.equal(judge(bodies), false, bodies.join(" / "));
 });
+test("retest 12-22: more ways to take an enquiry back; what must not count as one", () => {
+  const judge = (bodies) => evaluateLeadQualification({ messages: bodies.map((body) => ({ direction: "inbound", message_type: /^\[stage_/.test(body) ? "interactive" : "text", body })) }).qualified;
+  for (const bodies of [
+    ["We need complete wired smart home for our new villa, lights AC and curtains in all rooms. Please send someone to check and quote.", "Sorry please ignore, no quote needed. Owner cancelled the plan. Thanks"],
+    ["My new villa needs whole-villa wired KNX. Please quote.", "No quote needed, thank you."],
+    ["Please send quotation for my villa", "No need, my villa in JVC is already done"],
+    ["[stage_construction]", "JVC", "Cancel my request", "Mirdif"],
+    ["Only need one KNX thermostat. Please quote."],
+    ["نحن مصنع مفاتيح KNX في الشارقة، ممكن نرسل لكم عرض سعر وكتالوج المنتجات؟"],
+  ]) assert.equal(judge(bodies), false, bodies.join(" / "));
+  for (const bodies of [
+    ["Please send a quotation for my villa automation", "Site visit not needed, I can send drawings"],
+    ["أريد كتالوج المنتجات وعرض سعر للفيلا"],
+    ["We need full KNX for a villa with a budget of AED 100000"],
+    ["Please send a quotation for my villa. Only question: can you also install cameras?"],
+    ["Cancel my request", "Sorry, I need a KNX quotation for my villa"],
+    ["[stage_construction]", "JVC", "please ignore the last photo"],
+    ["[stage_construction]", "Al Barsha. Full wired KNX for the whole villa, and also just one smart lock for the gate"],
+  ]) assert.equal(judge(bodies), true, bodies.join(" / "));
+});

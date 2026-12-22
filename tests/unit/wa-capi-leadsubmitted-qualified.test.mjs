@@ -870,3 +870,36 @@ test("second corpus (97 conversations written by a parallel review): Gulf and Eg
   assert.equal(await sentCount([T("نحن مصنع مفاتيح ولوحات KNX في الشارقة، نورّد لمشاريع الفلل قيد الإنشاء بأفضل الأسعار"), T("ممكن نرسل لكم عرض سعر وكتالوج المنتجات؟"), ["document", null]]), 0, "ADV-080");
   assert.equal(await sentCount([T("el villa lessa 3adm")]), 0); // the stage alone is still not enough
 });
+test("final review 12-22: withdrawn enquiry, a single device, a general price question; the stage in the customer's own words", async () => {
+  const T = (body) => ["text", body];
+  const no = [
+    ["withdrawn", [T("Please send quotation"), T("Sorry actually no need, my husband already signed with another company for the villa automation. Thank you")]],
+    ["withdrawn", [T("I need a KNX quotation for my villa in JVC"), T("Not interested anymore")]],
+    ["withdrawn", [STAGE, T("Mirdif"), T("we went with another company, thanks")]],
+    ["withdrawn", [T("أريد عرض سعر للفيلا"), T("خلاص ما ابي، تعاقدنا مع شركة ثانية")]],
+    ["device", [T("Hi, not looking for full villa wiring or KNX. Just want 1 wifi video doorbell and 2 smart plugs for my villa in Arabian Ranches."), T("Quote please with delivery. No installation needed, I will fix myself.")]],
+    ["device", [["interactive", "Moved in"], T("Arabian Ranches 2. Only need one wifi smart lock for main door, no wiring work, no full system. Price?")]],
+    ["price", [T("What is the price of smart home for villa")]],
+    ["price", [T("How much does a smart home cost for a 5 bedroom villa?")]],
+    ["price", [T("كم سعر البيت الذكي للفيلا؟")]],
+    ["stage only", [T("handover next month inshallah")]],
+  ];
+  // judged once all messages are in (the sender runs every 5 minutes); an event sent before the withdrawal is not taken back
+  const judge = (steps) => evaluateLeadQualification({ messages: steps.map(([message_type, body]) => ({ direction: "inbound", message_type, body })) }).qualified;
+  for (const [id, steps] of no) assert.equal(judge(steps), false, `${id}: ${steps.at(-1)[1]}`);
+  const yes = [
+    [T("handover next month inshallah"), T("MBR city")],
+    [T("عندي ارض في الشامخة وناوي ابني السنة الجاية ان شاء الله")],
+    [T("we have been living there for 2 years"), T("Al Barsha")],
+    [T("We plan to build next year"), T("Al Khawaneej")],
+    [T("How much for full KNX wiring for my new villa?")],
+    [T("I have a villa in JVC. How much is full automation?")],
+    [T("I need a KNX quotation for my villa"), T("don't call me, WhatsApp only please")],
+    [T("I need a quotation for my villa"), T("I don't want wireless")],
+    [T("I need a quotation for my villa"), T("no need to call, just send it here")],
+    [T("Not interested"), T("Sorry wrong chat. I need a KNX quotation for my villa")],
+    [T("I need full villa KNX and also a smart lock"), T("just add the camera price too")],
+    [T("Only need KNX switches and cameras for the whole villa")],
+  ];
+  for (const steps of yes) { assert.equal(judge(steps), true, JSON.stringify(steps)); assert.equal(await sentCount(steps), 1, JSON.stringify(steps)); }
+});

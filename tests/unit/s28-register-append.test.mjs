@@ -16,7 +16,7 @@ const A1 = /^([A-Z]+)(\d*)(?::([A-Z]+)(\d*))?$/;
 
 /** In-memory spreadsheets. grids[id] = array of rows (strings). Records every write range. */
 function fakeSheets(grids, titles = { [META]: "Registry", [SALES]: "Home-owners" }) {
-  const writes = []; let requests = 0; const fmt = {}; const inject = { append: null, layout: null }; const dateFmt = {}; const raw = {};
+  const writes = []; let requests = 0; const fmt = {}; const inject = { append: null, layout: null, insert: 0 }; const dateFmt = {}; const raw = {};
   const layout = { tables: [], protectedRanges: [], conditionalFormats: [] };
   const parse = (range) => {
     const bang = range.lastIndexOf("!"); const a1 = range.slice(bang + 1);
@@ -57,7 +57,15 @@ function fakeSheets(grids, titles = { [META]: "Registry", [SALES]: "Home-owners"
     async getTabLayout() { requests++; if (inject.layout === "read") throw new SyncError("http_500", "x"); return structuredClone(layout); },
     async extendTabLayout(id, tab, ops) {
       requests++; this.layoutCalls.push(ops); if (inject.layout === "write") throw new SyncError("http_400", "x");
+      if (inject.headerLocked && ops.some((o) => o.kind === "table")) throw new SyncError("http_400", "protected"); // the whole batch is refused
       for (const o of ops) { if (o.kind === "table") layout.tables.find((t) => t.tableId === o.id).range = o.after; else if (o.kind === "protected") layout.protectedRanges.find((p) => p.protectedRangeId === o.id).range = o.after; else layout.conditionalFormats[o.index] = o.after; }
+      return {};
+    },
+    inserts: [],
+    async insertBlankRows(id, tab, { after, count }) { // like Sheets: rows below move down, a table ending there grows
+      requests++; this.inserts.push({ after, count }); if (inject.layout === "write" || inject.insert-- > 0) throw new SyncError("http_400", "x");
+      if (grids[id].length > after) grids[id].splice(after, 0, ...Array.from({ length: count }, () => []));
+      for (const t of layout.tables) if (t.range.endRowIndex === after) t.range.endRowIndex += count;
       return {};
     },
     async formatDateCells(id, tab, cells, pattern) { requests++; for (const c of cells) dateFmt[`${id}:${c.row},${c.col}`] = pattern; return {}; },
@@ -486,7 +494,7 @@ test("a layout failure never holds a lead back: the row is written, the next run
     const sheets = world(); const io = mk(); io.writeState({ ...io.readState(), register_watermark: "2026-11-20T09:00:00.000Z" }); const rd = osReader([lead(1)]);
     sheets.inject.layout = mode; const r = await run(sheets, rd, io);
     assert.equal(r.exitCode, 0); assert.match(r.summary.register.done.layout_error, /^http_/); assert.equal(appended(sheets).length, 1); assert.equal(rd.calls.marks.length, 1);
-    assert.equal((await run(sheets, rd, io)).exitCode, 0); const third = await run(sheets, rd, io); assert.equal(third.exitCode, 1); assert.match(third.summary.register.error, /^http_/);
+    assert.equal((await run(sheets, rd, io)).exitCode, mode === "write" ? 1 : 0); /* a row left below the table is reported at once */ const third = await run(sheets, rd, io); assert.equal(third.exitCode, 1); assert.match(third.summary.register.error, mode === "write" ? /^register_rows_below_table$/ : /^http_/);
     sheets.inject.layout = null; const r2 = await run(sheets, rd, io);
     assert.equal(r2.exitCode, 0); assert.equal(sheets.layout.tables[0].range.endRowIndex, 6); assert.equal(appended(sheets).length, 1);
   }
@@ -525,4 +533,42 @@ test("date format refused: the lead is still written, with the date as text, and
 test("a sheet without its table is reported at once", async () => {
   const sheets = world(); const io = mk(); io.writeState({ ...io.readState(), register_watermark: "2026-11-20T09:00:00.000Z" }); sheets.layout.tables = [];
   const r = await run(sheets, osReader([lead(1)]), io); assert.equal(r.exitCode, 1); assert.equal(r.summary.register.error, "register_table_missing"); assert.equal(appended(sheets).length, 1);
+});
+
+// ---------- 2026-12-23 13:45, live: the header row is locked to the owner, so changing the table range was refused and nothing was extended ----------
+test("header locked to the owner: the new row is still inside the table when its values arrive, and no table-range change is attempted", async () => {
+  const sheets = world([regRow({ "Master Lead ID": "LEGACY-1" })]); sheets.inject.headerLocked = true; const io = mk(); io.writeState({ ...io.readState(), register_watermark: "2026-11-20T09:00:00.000Z" });
+  let endAtWrite = null; const ov = sheets.batchUpdateValues; sheets.batchUpdateValues = (id, d) => { if (id === REG) endAtWrite = sheets.layout.tables[0].range.endRowIndex; return ov.call(sheets, id, d); };
+  const r = await run(sheets, osReader([lead(1), lead(2)]), io);
+  assert.equal(r.exitCode, 0); assert.equal(r.summary.register.done.layout_error, undefined); assert.equal(endAtWrite, 8); assert.deepEqual(sheets.inserts, [{ after: 6, count: 2 }]);
+  assert.deepEqual(sheets.layout, layoutTo(8)); assert.ok(sheets.layoutCalls.flat().every((o) => o.kind !== "table")); assert.equal(appended(sheets).length, 3);
+});
+
+test("rows already below the table: never an insert (nothing moves); formats and protection still catch up although the table is refused", async () => {
+  const sheets = world([1, 2, 3].map((n) => regRow({ "Master Lead ID": `LEGACY-${n}` }))); Object.assign(sheets.layout, layoutTo(6)); sheets.inject.headerLocked = true;
+  const io = mk(); io.writeState({ ...io.readState(), register_watermark: "2026-11-20T09:00:00.000Z" }); const before = structuredClone(sheets.grids[REG]);
+  const r = await run(sheets, osReader([]), io);
+  assert.equal(sheets.inserts.length, 0); assert.deepEqual(sheets.grids[REG], before); assert.equal(r.summary.register.error, "register_rows_below_table"); assert.equal(r.exitCode, 1);
+  assert.equal(sheets.layout.protectedRanges[1].range.endRowIndex, 8); assert.equal(sheets.layout.conditionalFormats[1].ranges[0].endRowIndex, 8);
+});
+
+test("insert guard: only at the end of the table, small counts, register only", async () => {
+  const sheets = world(); const policy = buildWritePolicy({ ...DEFAULTS, metaTab: "Registry", registerSheetId: REG, registerTab: "Lead Register", registerHeaderRow: 5 });
+  const g = guardSheets(sheets, policy); const blocked = (o, id = REG, tab = "Lead Register") => assert.rejects(Promise.resolve().then(() => g.insertBlankRows(id, tab, o)), (e) => e.code === "write_blocked");
+  await blocked({ after: 8, count: 1 }); Object.assign(policy[REG], { insertAfter: 8 });
+  await blocked({ after: 7, count: 1 }); await blocked({ after: 8, count: 0 }); await blocked({ after: 8, count: 61 }); await blocked({ after: 8, count: 1 }, META, "Registry"); await blocked({ after: 8, count: 1 }, REG, "Other");
+  await g.insertBlankRows(REG, "Lead Register", { after: 8, count: 1 }); assert.equal(sheets.inserts.length, 1);
+});
+
+test("one failed insert is tried again before the lead is written, so the table never falls behind", async () => {
+  const sheets = world(); sheets.inject.headerLocked = true; sheets.inject.insert = 1; const io = mk(); io.writeState({ ...io.readState(), register_watermark: "2026-11-20T09:00:00.000Z" });
+  const r = await run(sheets, osReader([lead(1)]), io);
+  assert.equal(r.exitCode, 0); assert.equal(sheets.inserts.length, 2); assert.equal(sheets.layout.tables[0].range.endRowIndex, 6); assert.equal(appended(sheets).length, 1);
+});
+
+test("staff typed right below the table after the plan was made: their row is not moved or overwritten, nothing is inserted", async () => {
+  const sheets = world([regRow({ "Master Lead ID": "LEGACY-1" })]); sheets.inject.headerLocked = true; const io = mk(); io.writeState({ ...io.readState(), register_watermark: "2026-11-20T09:00:00.000Z" });
+  const ol = sheets.getTabLayout; let typed = false; sheets.getTabLayout = async (...a) => { if (!typed) { typed = true; sheets.grids[REG].push(["", "Walk-in"]); } return ol.apply(sheets, a); };
+  const r = await run(sheets, osReader([lead(1)]), io);
+  assert.equal(r.summary.register.error, "register_target_not_empty"); assert.equal(sheets.inserts.length, 0); assert.equal(sheets.grids[REG][6][1], "Walk-in"); assert.equal(sheets.grids[REG].length, 7);
 });

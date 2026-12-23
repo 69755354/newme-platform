@@ -106,6 +106,17 @@ export function createSheetsClient({ serviceAccount, fetchImpl = fetch, sleep = 
       });
       return api(`${id}:batchUpdate`, { method: "POST", body: { requests } }, "extend tab layout");
     },
+    /**
+     * Insert count blank rows right after sheet row `after`. At the end of a table this makes the table grow WITHOUT touching its header:
+     * updateTable is refused when the header row is protected for the owner only (live register, 2026-12-23). Not repeated on an unclear answer.
+     */
+    async insertBlankRows(id, tab, { after, count }) {
+      const sheetId = await this.getSheetId(id, tab);
+      return api(`${id}:batchUpdate`, { method: "POST", idempotent: false, body: { requests: [
+        { insertDimension: { range: { sheetId, dimension: "ROWS", startIndex: after, endIndex: after + count }, inheritFromBefore: true } }, // false leaves the table as it was (tried on a copy)
+        { repeatCell: { range: { sheetId, startRowIndex: after, endRowIndex: after + count }, cell: {}, fields: "userEnteredFormat.backgroundColor" } }, // the row above is coloured as "written by OS"
+      ] } }, "insert rows");
+    },
     /** Date number format on single cells (the value itself is written separately as a serial number). */
     async formatDateCells(id, tab, cells, pattern) {
       if (!cells.length) return {};

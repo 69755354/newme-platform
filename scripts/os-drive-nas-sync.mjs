@@ -222,14 +222,35 @@ export function registerSummary(r, cfg) {
     skipped: r.skipped, dropped_pending: r.plan.droppedPending.length, over_limit: r.over ? r.plan.appends.length - cfg.registerMaxAppend : 0 };
 }
 
-/** Make table (with its dropdowns), protection and conditional formats reach lastRow, then read them back. Runs every sync, so a missed run heals itself. */
-async function extendRegisterLayout({ guarded, policy, id, tab, headerRow, lastRow }) {
-  const ops = planRegisterLayout(await guarded.getTabLayout(id, tab), lastRow, headerRow);
-  if (!ops.length) return 0;
-  policy[id].growTo = lastRow;
-  await guarded.extendTabLayout(id, tab, ops);
-  if (planRegisterLayout(await guarded.getTabLayout(id, tab), lastRow, headerRow).length) throw new SyncError("register_layout_mismatch", "the register table did not reach the last row");
-  return ops.length;
+/**
+ * Make table (with its dropdowns), protection and conditional formats reach needRow, then read them back. Runs every sync, so a missed run heals itself.
+ * The table grows by blank rows inserted at its end, only when a read right before shows nothing below it. When rows already lie below, only a
+ * direct range change can help, which Google refuses while the header row is locked to the owner: reported at once as register_rows_below_table.
+ */
+async function extendRegisterLayout({ guarded, policy, id, tab, headerRow, needRow }) {
+  let done = 0; let failed = null; let below = false;
+  const plan = async () => planRegisterLayout(await guarded.getTabLayout(id, tab), needRow, headerRow);
+  let ops = await plan();
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const end = ops.find((o) => o.kind === "table")?.before.endRowIndex;
+    if (end === undefined) break;
+    below = (await guarded.getValues(id, `${a1Tab(tab)}!A${end + 1}:${REGISTER.lastColumn}`)).some((r) => (r ?? []).some((v) => String(v ?? "").trim() !== ""));
+    if (below) break;
+    policy[id].insertAfter = end;
+    try { await guarded.insertBlankRows(id, tab, { after: end, count: needRow - end }); done += 1; } catch (e) { failed = e; } finally { policy[id].insertAfter = null; }
+    ops = await plan();
+  }
+  policy[id].growTo = needRow;
+  for (const part of [ops.filter((o) => o.kind !== "table"), below ? ops.filter((o) => o.kind === "table") : []]) {
+    if (!part.length) continue;
+    try { await guarded.extendTabLayout(id, tab, part); done += part.length; } catch (e) { failed = e; }
+  }
+  if (ops.length || failed) {
+    const left = await plan();
+    if (left.some((o) => o.kind === "table") && below) throw new SyncError("register_rows_below_table", "rows lie below the register table; its owner has to extend it once");
+    if (left.length) throw failed ?? new SyncError("register_layout_mismatch", "the register table did not reach the last row");
+  }
+  return done;
 }
 
 async function executeRegister({ reg, guarded, policy, osReader, io, state, cfg, now, flush, changes, ts }) {
@@ -238,7 +259,7 @@ async function executeRegister({ reg, guarded, policy, osReader, io, state, cfg,
   WRITE_COLUMNS.forEach((n) => policy[id].writeCols.add(columnLetter(head.index[n])));
   const dateCol = head.index[DATE_COLUMN]; policy[id].dateCols.add(columnLetter(dateCol));
   // A layout problem never holds a lead back: the row is written anyway, the run is reported as failed and the next run tries again.
-  const extend = async (lastRow) => { try { out.layout_extended = (out.layout_extended ?? 0) + await extendRegisterLayout({ guarded, policy, id, tab, headerRow: cfg.registerHeaderRow, lastRow }); delete out.layout_error; state.register_layout_failures = 0; } catch (e) { out.layout_error = e instanceof SyncError ? e.code : "register_layout_failed"; } };
+  const extend = async (needRow) => { try { out.layout_extended = (out.layout_extended ?? 0) + await extendRegisterLayout({ guarded, policy, id, tab, headerRow: cfg.registerHeaderRow, needRow }); delete out.layout_error; state.register_layout_failures = 0; } catch (e) { out.layout_error = e instanceof SyncError ? e.code : "register_layout_failed"; } };
   if (!plan.appends.length) await extend(plan.lastRow);
   for (const m of plan.droppedPending) delete state.register_pending[m];
   if (plan.appends.length) {

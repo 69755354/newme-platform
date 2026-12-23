@@ -91,6 +91,7 @@ export function retryAfterMs(value, now = Date.now()) {
 }
 
 // ---------- write guard ----------
+const MAX_INSERT_ROWS = 60;
 /**
  * Wrap a sheets client so that only the named writes can happen. policy[spreadsheetId] = {
  *   tab: allowed tab name (null = any), cells: RegExp for the A1 part of every written range, minRow, append: bool }.
@@ -169,6 +170,12 @@ export function guardSheets(sheets, policy) {
       }
       return sheets.extendTabLayout(id, tab, ops);
     },
+    /** Append-only register: blank rows only directly after the row the worker just checked to be the table's last one with nothing below it (nothing can be moved). */
+    insertBlankRows(id, tab, { after, count }) {
+      const rule = policy[id];
+      if (!rule?.appendOnly || tab !== rule.tab || !Number.isInteger(after) || after !== rule.insertAfter || after < rule.minRow - 1 || !Number.isInteger(count) || count < 1 || count > MAX_INSERT_ROWS) throw new SyncError("write_blocked", "row insert outside the end of the register table");
+      return sheets.insertBlankRows(id, tab, { after, count });
+    },
     /** Append-only register: the date format goes only on date columns of rows this run chose. */
     formatDateCells(id, tab, cells, pattern) {
       const rule = policy[id];
@@ -183,7 +190,7 @@ export function guardSheets(sheets, policy) {
  * chosen and re-checked empty by the worker) and writeCols (the 8 intake columns); formatting only on the same rows/columns. Nothing existing is editable. minRow keeps the header and the banner out.
  */
 export function buildRegisterPolicy({ registerSheetId, registerTab, registerHeaderRow }) {
-  return { [registerSheetId]: { tab: registerTab, cells: /^$^/, formatCells: /^[A-Z]{1,2}\d+$/, minRow: registerHeaderRow + 1, append: false, appendOnly: true, formatRows: new Set(), writeRows: new Set(), writeCols: new Set(), dateCols: new Set(), growTo: 0 } };
+  return { [registerSheetId]: { tab: registerTab, cells: /^$^/, formatCells: /^[A-Z]{1,2}\d+$/, minRow: registerHeaderRow + 1, append: false, appendOnly: true, formatRows: new Set(), writeRows: new Set(), writeCols: new Set(), dateCols: new Set(), growTo: 0, insertAfter: null } };
 }
 
 export function buildWritePolicy({ metaSheetId, metaTab, salesSheetId, salesTab, clidColumn, registerSheetId = null, registerTab = null, registerHeaderRow = 5 }) {

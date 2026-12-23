@@ -111,6 +111,15 @@ export function startTimingText(lead) {
 
 // ---------- row ----------
 export const receivedAt = (iso) => dubaiStamp(Date.parse(iso)); // "2026-11-20 14:05" Dubai time: S29 parses it as dubai_local
+/** The column written as a real date value (dispatch refuses text), shown with this format. */
+export const DATE_COLUMN = "Received at";
+export const DATE_PATTERN = "yyyy-mm-dd hh:mm";
+/** "2026-11-20 14:05" (Dubai wall clock) -> Sheets date serial. null when the text is not such a stamp. */
+export function stampToSerial(stamp) {
+  const m = /^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2})$/.exec(stamp ?? "");
+  const ms = m ? Date.parse(`${m[1]}T${m[2]}:00Z`) : NaN;
+  return Number.isFinite(ms) ? ms / 86_400_000 + 25_569 : null;
+}
 export function rowFields(lead) {
   return {
     "Master Lead ID": masterLeadId(lead), "Received at": receivedAt(lead.created_at), "Intake channel": intakeChannelLabel(lead),
@@ -174,6 +183,32 @@ export function planRegisterAppend(candidates, grid, head, { maxRows = REGISTER.
     else if (!idx.byMaster.has(master)) droppedPending.push(master); // the append never landed: the lead is looked at again as a new candidate
   }
   return { appends, present, skipped, droppedPending, lastRow: idx.lastRow, overLimit: Math.max(0, appends.length - maxRows) };
+}
+
+// ---------- table, protection, conditional formats ----------
+/** One run never grows the table by more than this many rows: a stray note far below must not drag the table down with it. */
+export const MAX_LAYOUT_GROWTH = 200;
+/**
+ * layout: {tables, protectedRanges, conditionalFormats} of the register tab. lastRow: last used sheet row (1-based).
+ * Returns the ops that make everything covering the data rows reach lastRow (dropdowns belong to the table columns). Only end rows
+ * grow; ranges that already reach it, the header protection and rules for a single old row are left alone.
+ * Throws register_table_missing / register_layout_too_far when the sheet is not in the expected shape.
+ */
+export function planRegisterLayout(layout, lastRow, headerRow = REGISTER.headerRow) {
+  const table = layout.tables.find((t) => t.range?.startRowIndex === headerRow - 1);
+  if (!table) throw new SyncError("register_table_missing", "the register table was not found under the header row");
+  if (lastRow - table.range.endRowIndex > MAX_LAYOUT_GROWTH) throw new SyncError("register_layout_too_far", "the last used row is too far below the table; not extending it");
+  const short = (r) => Number.isInteger(r?.endRowIndex) && r.endRowIndex < lastRow;
+  const ops = [];
+  if (short(table.range)) ops.push({ kind: "table", id: table.tableId, before: table.range, after: { ...table.range, endRowIndex: lastRow } });
+  for (const p of layout.protectedRanges) if (p.range?.startRowIndex === headerRow && short(p.range)) ops.push({ kind: "protected", id: p.protectedRangeId, before: p.range, after: { ...p.range, endRowIndex: lastRow } });
+  layout.conditionalFormats.forEach((rule, index) => {
+    const ranges = rule.ranges ?? [];
+    if (!ranges.some((r) => r.startRowIndex === headerRow)) return; // not a rule for the whole data area
+    const at = ranges.reduce((best, r, i) => ((r.endRowIndex ?? Infinity) > (ranges[best].endRowIndex ?? Infinity) ? i : best), 0);
+    if (short(ranges[at])) ops.push({ kind: "cf", index, before: rule, after: { ...rule, ranges: ranges.map((r, i) => (i === at ? { ...r, endRowIndex: lastRow } : r)) } });
+  });
+  return ops;
 }
 
 /** Provenance ops for one appended row: light blue + note on each cell this program wrote (non-empty), nothing else. */

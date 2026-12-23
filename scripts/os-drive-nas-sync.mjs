@@ -19,6 +19,7 @@ import {
 } from "../src/lib/os-drive-sync.mjs";
 import {
   REGISTER, WRITE_COLUMNS, ID_COLUMNS, checkRegisterHeader, planIdBackfill, noteBackfilled, planTimingBackfill, noteTimingBackfilled, TIMING_COLUMN, expectedCells, fingerprintForMaster, formatOpsFor, indexRegister, planRegisterAppend, selectRegisterCandidates, buildRegisterRow,
+  DATE_COLUMN, DATE_PATTERN, planRegisterLayout, stampToSerial,
 } from "../src/lib/os-register-append.mjs";
 
 const LEAD_COLUMNS = "id, meta_leadgen_id, ctwa_clid, campaign_id, campaign_name, adset_id, ad_id, ad_name, created_at, stage, final_status, archived, updated_at, phone";
@@ -221,10 +222,24 @@ export function registerSummary(r, cfg) {
     skipped: r.skipped, dropped_pending: r.plan.droppedPending.length, over_limit: r.over ? r.plan.appends.length - cfg.registerMaxAppend : 0 };
 }
 
+/** Make table (with its dropdowns), protection and conditional formats reach lastRow, then read them back. Runs every sync, so a missed run heals itself. */
+async function extendRegisterLayout({ guarded, policy, id, tab, headerRow, lastRow }) {
+  const ops = planRegisterLayout(await guarded.getTabLayout(id, tab), lastRow, headerRow);
+  if (!ops.length) return 0;
+  policy[id].growTo = lastRow;
+  await guarded.extendTabLayout(id, tab, ops);
+  if (planRegisterLayout(await guarded.getTabLayout(id, tab), lastRow, headerRow).length) throw new SyncError("register_layout_mismatch", "the register table did not reach the last row");
+  return ops.length;
+}
+
 async function executeRegister({ reg, guarded, policy, osReader, io, state, cfg, now, flush, changes, ts }) {
   const { head, plan } = reg; const id = cfg.registerSheetId; const tab = cfg.registerTab; const a1 = `${a1Tab(tab)}!A${cfg.registerHeaderRow}:${REGISTER.lastColumn}`;
   const out = { appended: 0, adopted: 0, marked: 0 };
   WRITE_COLUMNS.forEach((n) => policy[id].writeCols.add(columnLetter(head.index[n])));
+  const dateCol = head.index[DATE_COLUMN]; policy[id].dateCols.add(columnLetter(dateCol));
+  // A layout problem never holds a lead back: the row is written anyway, the run is reported as failed and the next run tries again.
+  const extend = async (lastRow) => { try { out.layout_extended = (out.layout_extended ?? 0) + await extendRegisterLayout({ guarded, policy, id, tab, headerRow: cfg.registerHeaderRow, lastRow }); delete out.layout_error; state.register_layout_failures = 0; } catch (e) { out.layout_error = e instanceof SyncError ? e.code : "register_layout_failed"; } };
+  if (!plan.appends.length) await extend(plan.lastRow);
   for (const m of plan.droppedPending) delete state.register_pending[m];
   if (plan.appends.length) {
     for (const a of plan.appends) state.register_pending[a.master] = { lead_id: a.lead.id, ref: leadRef(a.lead.id), at: new Date(now()).toISOString(), formatted: false };
@@ -234,9 +249,15 @@ async function executeRegister({ reg, guarded, policy, osReader, io, state, cfg,
     let todo = plan.appends; let grid = reg.grid; let lastRow = plan.lastRow;
     for (let attempt = 0; attempt < 2 && todo.length; attempt++) {
       const first = lastRow + 1; const last = first + todo.length - 1;
+      todo.forEach((_, i) => { policy[id].writeRows.add(first + i); policy[id].formatRows.add(first + i); });
+      await extend(last); // before the values, so the row is inside the table with its dropdowns when dispatch sees it
+      // Without the date format a serial would show as a bare number: write that run's date as text instead of holding the lead back.
+      let asDate = true;
+      try { await guarded.formatDateCells(id, tab, todo.map((_, i) => ({ row: first + i, col: dateCol })), DATE_PATTERN); } catch (e) { if (e?.code === "write_blocked") throw e; asDate = false; out.date_error = "register_date_as_text"; }
+      // checked last, right before the write: somebody may have started typing in the row meanwhile
       const target = await guarded.getValues(id, `${a1Tab(tab)}!A${first}:${REGISTER.lastColumn}${last}`);
       if (target.some((r) => (r ?? []).some((v) => String(v ?? "").trim() !== ""))) throw new SyncError("register_target_not_empty", "rows below the register are not empty; nothing written");
-      const data = []; todo.forEach((a, i) => { policy[id].writeRows.add(first + i); policy[id].formatRows.add(first + i); a.row.forEach((v, c) => { if (v !== "") data.push({ range: `${a1Tab(tab)}!${columnLetter(c)}${first + i}`, values: [[v]] }); }); });
+      const data = []; todo.forEach((a, i) => { a.row.forEach((v, c) => { if (v !== "") data.push({ range: `${a1Tab(tab)}!${columnLetter(c)}${first + i}`, values: [[c === dateCol && asDate ? stampToSerial(v) ?? v : v]] }); }); });
       try { await guarded.batchUpdateValues(id, data); } catch (e) { if (!/^http_(network|5\d\d)$/.test(e?.code ?? "")) throw e; }
       grid = await guarded.getValues(id, a1);
       const now2 = indexRegister(grid, head, cfg.registerHeaderRow);
@@ -424,8 +445,12 @@ export async function runSync({ osReader, sheets, nas, io, cfg = DEFAULTS, args 
   flush();
 
   let registerError = reg?.error ?? null;
-  if (reg && !reg.error && (reg.plan.appends.length || reg.plan.present.length || reg.plan.droppedPending.length)) {
-    try { Object.assign(summary.register, { done: await executeRegister({ reg, guarded, policy, osReader, io, state, cfg, now, flush, changes, ts }) }); } catch (e) { flush(); registerError = e instanceof SyncError ? e.code : "register_unexpected"; if (e?.code === "readback_mismatch" || e?.code === "write_blocked") throw e; }
+  if (reg && !reg.error) {
+    try { const done = await executeRegister({ reg, guarded, policy, osReader, io, state, cfg, now, flush, changes, ts }); summary.register.done = done;
+      // one temporary Google error on the layout is retried by the next run and is not worth an alert; three in a row, or a sheet that lost its table, is
+      if (done.layout_error) state.register_layout_failures = (state.register_layout_failures ?? 0) + 1;
+      const passing = /^http_|^request_budget$/.test(done.layout_error ?? "") && state.register_layout_failures < 3;
+      registerError = done.date_error ?? (passing ? null : done.layout_error ?? null); } catch (e) { flush(); registerError = e instanceof SyncError ? e.code : "register_unexpected"; if (e?.code === "readback_mismatch" || e?.code === "write_blocked") throw e; }
   }
   if (registerError) summary.register = { ...(summary.register ?? {}), error: registerError };
 

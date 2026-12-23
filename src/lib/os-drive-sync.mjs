@@ -5,6 +5,7 @@
 //   - rows are never deleted, rows that do not match are reported, never created (planCtwaColumnX);
 //   - a second run on unchanged data plans zero writes (plan functions only report differences);
 //   - a run that plans more writes than the cap writes nothing (assertWithinCap).
+import { isDeepStrictEqual } from "node:util";
 import { META_IDS_HEADER } from "./meta-ids-export.mjs";
 import { normalizeWhatsAppPhoneKey } from "./whatsapp-ctwa.mjs";
 
@@ -154,6 +155,26 @@ export function guardSheets(sheets, policy) {
       }
       return sheets.batchUpdateCells(id, tab, ops);
     },
+    getTabLayout: (...a) => sheets.getTabLayout(...a),
+    /** Append-only register: table, protection and conditional formats may only grow downwards, up to rule.growTo. Nothing else about them can change. */
+    extendTabLayout(id, tab, ops) {
+      const rule = policy[id]; const block = (why) => { throw new SyncError("write_blocked", why); };
+      if (!rule?.appendOnly || tab !== rule.tab) block("layout changes are not allowed on this spreadsheet");
+      const grows = (b, a) => { const { endRowIndex: be, ...br } = b ?? {}; const { endRowIndex: ae, ...ar } = a ?? {}; return Number.isInteger(be) && Number.isInteger(ae) && ae >= be && (ae === be || ae <= rule.growTo) && isDeepStrictEqual(br, ar); };
+      for (const op of ops) {
+        if (op.kind === "table" || op.kind === "protected") { if (!op.id || !grows(op.before, op.after)) block("layout range may only grow downwards"); continue; }
+        if (op.kind !== "cf" || !Number.isInteger(op.index)) block("unknown layout request");
+        const { ranges: rb = [], ...restB } = op.before ?? {}; const { ranges: ra = [], ...restA } = op.after ?? {};
+        if (!isDeepStrictEqual(restB, restA) || !rb.length || rb.length !== ra.length || !rb.every((r, i) => grows(r, ra[i]))) block("conditional format may only grow downwards");
+      }
+      return sheets.extendTabLayout(id, tab, ops);
+    },
+    /** Append-only register: the date format goes only on date columns of rows this run chose. */
+    formatDateCells(id, tab, cells, pattern) {
+      const rule = policy[id];
+      if (!rule?.appendOnly || tab !== rule.tab || !cells.every((c) => rule.writeRows.has(c.row) && c.row >= rule.minRow && rule.dateCols.has(columnLetter(c.col)))) throw new SyncError("write_blocked", "date format outside the new-row date cells");
+      return sheets.formatDateCells(id, tab, cells, pattern);
+    },
   };
 }
 
@@ -162,7 +183,7 @@ export function guardSheets(sheets, policy) {
  * chosen and re-checked empty by the worker) and writeCols (the 8 intake columns); formatting only on the same rows/columns. Nothing existing is editable. minRow keeps the header and the banner out.
  */
 export function buildRegisterPolicy({ registerSheetId, registerTab, registerHeaderRow }) {
-  return { [registerSheetId]: { tab: registerTab, cells: /^$^/, formatCells: /^[A-Z]{1,2}\d+$/, minRow: registerHeaderRow + 1, append: false, appendOnly: true, formatRows: new Set(), writeRows: new Set(), writeCols: new Set() } };
+  return { [registerSheetId]: { tab: registerTab, cells: /^$^/, formatCells: /^[A-Z]{1,2}\d+$/, minRow: registerHeaderRow + 1, append: false, appendOnly: true, formatRows: new Set(), writeRows: new Set(), writeCols: new Set(), dateCols: new Set(), growTo: 0 } };
 }
 
 export function buildWritePolicy({ metaSheetId, metaTab, salesSheetId, salesTab, clidColumn, registerSheetId = null, registerTab = null, registerHeaderRow = 5 }) {

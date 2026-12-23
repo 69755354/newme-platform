@@ -88,6 +88,32 @@ export function createSheetsClient({ serviceAccount, fetchImpl = fetch, sleep = 
       });
       return api(`${id}:batchUpdate`, { method: "POST", body: { requests } }, "format update");
     },
+    /** Read-only: table, protected ranges and conditional formats of one tab, as the API returns them. */
+    async getTabLayout(id, tab) {
+      const meta = await api(`${id}`, { query: `?fields=${enc("sheets(properties(sheetId,title),tables(tableId,range),protectedRanges(protectedRangeId,range),conditionalFormats)")}` }, "get tab layout");
+      const sheet = (meta.sheets ?? []).find((x) => x.properties?.title === tab);
+      if (!sheet) throw new SyncError("no_sheet", "tab not found");
+      return { tables: sheet.tables ?? [], protectedRanges: sheet.protectedRanges ?? [], conditionalFormats: sheet.conditionalFormats ?? [] };
+    },
+    /** Grow table / protection / conditional formats (ops of planRegisterLayout) in one batchUpdate. See guardSheets for what is allowed. */
+    async extendTabLayout(id, tab, ops) {
+      if (!ops.length) return {};
+      const sheetId = await this.getSheetId(id, tab);
+      const requests = ops.map((o) => {
+        if (o.kind === "table") return { updateTable: { table: { tableId: o.id, range: o.after }, fields: "range" } };
+        if (o.kind === "protected") return { updateProtectedRange: { protectedRange: { protectedRangeId: o.id, range: o.after }, fields: "range" } };
+        return { updateConditionalFormatRule: { sheetId, index: o.index, rule: o.after } };
+      });
+      return api(`${id}:batchUpdate`, { method: "POST", body: { requests } }, "extend tab layout");
+    },
+    /** Date number format on single cells (the value itself is written separately as a serial number). */
+    async formatDateCells(id, tab, cells, pattern) {
+      if (!cells.length) return {};
+      const sheetId = await this.getSheetId(id, tab);
+      const requests = cells.map((c) => ({ repeatCell: { range: { sheetId, startRowIndex: c.row - 1, endRowIndex: c.row, startColumnIndex: c.col, endColumnIndex: c.col + 1 },
+        cell: { userEnteredFormat: { numberFormat: { type: "DATE_TIME", pattern } } }, fields: "userEnteredFormat.numberFormat" } }));
+      return api(`${id}:batchUpdate`, { method: "POST", body: { requests } }, "date format");
+    },
     /** Value, background and note of single cells, in the order asked. ranges are single-cell A1 strings. */
     async getCells(id, ranges) {
       const out = [];

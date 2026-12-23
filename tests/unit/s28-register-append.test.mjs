@@ -6,7 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { META_IDS_HEADER } from "../../src/lib/meta-ids-export.mjs";
 import { SyncError, BLUE, DEFAULTS, buildWritePolicy, columnIndex, columnLetter, guardSheets } from "../../src/lib/os-drive-sync.mjs";
-import { REGISTER_HEADER, WRITE_COLUMNS, startTimingText, masterLeadId, selectRegisterCandidates, checkRegisterHeader } from "../../src/lib/os-register-append.mjs";
+import { REGISTER_HEADER, WRITE_COLUMNS, DATE_PATTERN, planRegisterLayout, stampToSerial, startTimingText, masterLeadId, selectRegisterCandidates, checkRegisterHeader } from "../../src/lib/os-register-append.mjs";
 import { buildIndexes, decideChange } from "../../src/lib/drive-sync.mjs";
 import { SOURCES, buildChanges, toTab } from "../../scripts/lib/drive-sync-sources.mjs";
 import { createIo, parseArgs, runRegisterIdBackfill, runRegisterTimingBackfill, runSync } from "../../scripts/os-drive-nas-sync.mjs";
@@ -16,7 +16,8 @@ const A1 = /^([A-Z]+)(\d*)(?::([A-Z]+)(\d*))?$/;
 
 /** In-memory spreadsheets. grids[id] = array of rows (strings). Records every write range. */
 function fakeSheets(grids, titles = { [META]: "Registry", [SALES]: "Home-owners" }) {
-  const writes = []; let requests = 0; const fmt = {}; const inject = { append: null };
+  const writes = []; let requests = 0; const fmt = {}; const inject = { append: null, layout: null }; const dateFmt = {}; const raw = {};
+  const layout = { tables: [], protectedRanges: [], conditionalFormats: [] };
   const parse = (range) => {
     const bang = range.lastIndexOf("!"); const a1 = range.slice(bang + 1);
     const m = a1.match(A1); const c1 = columnIndex(m[1]); const c2 = columnIndex(m[3] ?? m[1]);
@@ -30,10 +31,12 @@ function fakeSheets(grids, titles = { [META]: "Registry", [SALES]: "Home-owners"
   };
   const put = (id, range, values) => {
     const { c1, r1 } = parse(range); const g = grids[id];
-    values.forEach((vals, i) => { while (g.length < r1 + i) g.push([]); vals.forEach((v, j) => { g[r1 + i - 1][c1 + j] = String(v); }); });
+    values.forEach((vals, i) => { while (g.length < r1 + i) g.push([]); vals.forEach((v, j) => { raw[`${id}:${r1 + i},${c1 + j}`] = v;
+      // like Sheets: a number in a cell with the date format reads back as the formatted date, else as a bare number
+      g[r1 + i - 1][c1 + j] = typeof v === "number" && dateFmt[`${id}:${r1 + i},${c1 + j}`] ? new Date(Math.round((v - 25569) * 86_400_000)).toISOString().slice(0, 16).replace("T", " ") : String(v); }); });
   };
   return {
-    writes, grids, fmt, inject, get requestCount() { return requests; },
+    writes, grids, fmt, inject, layout, raw, dateFmt, layoutCalls: [], get requestCount() { return requests; },
     async getFirstSheetTitle(id) { requests++; return titles[id]; },
     async getValues(id, range) { requests++; return read(id, range); },
     async batchGetValues(id, ranges) { requests++; return ranges.map((r) => read(id, r)); },
@@ -51,6 +54,13 @@ function fakeSheets(grids, titles = { [META]: "Registry", [SALES]: "Home-owners"
       }
       return {};
     },
+    async getTabLayout() { requests++; if (inject.layout === "read") throw new SyncError("http_500", "x"); return structuredClone(layout); },
+    async extendTabLayout(id, tab, ops) {
+      requests++; this.layoutCalls.push(ops); if (inject.layout === "write") throw new SyncError("http_400", "x");
+      for (const o of ops) { if (o.kind === "table") layout.tables.find((t) => t.tableId === o.id).range = o.after; else if (o.kind === "protected") layout.protectedRanges.find((p) => p.protectedRangeId === o.id).range = o.after; else layout.conditionalFormats[o.index] = o.after; }
+      return {};
+    },
+    async formatDateCells(id, tab, cells, pattern) { requests++; for (const c of cells) dateFmt[`${id}:${c.row},${c.col}`] = pattern; return {}; },
     async getCells(id, ranges) {
       requests++;
       return ranges.map((r) => { const { c1, r1 } = parse(r); const f = fmt[`${id}:${r1},${c1}`] ?? {}; return { value: grids[id][r1 - 1]?.[c1] ?? "", bg: f.bg ?? null, note: f.note ?? "" }; });
@@ -70,7 +80,12 @@ const regRow = (o) => HEAD.map((h) => o[h] ?? "");
 const regGrid = (rows = [], head = HEAD) => [[], [], [], [], [...head], ...rows]; // banner rows 1-4, header on row 5
 const TITLES = { [META]: "Registry", [SALES]: "Home-owners", [REG]: "Lead Register" };
 const NOW = Date.parse("2026-11-20T10:00:00Z");
-const world = (rows = [], head = HEAD) => fakeSheets({ [META]: [[...META_IDS_HEADER]], [SALES]: salesGrid(), [REG]: regGrid(rows, head) }, TITLES);
+const rng = (a, b, c, d) => ({ sheetId: 7, startRowIndex: a, endRowIndex: b, startColumnIndex: c, endColumnIndex: d });
+/** Same shape as the live sheet: header protection, O:AS protection, whole-area rules (one split in two) and one rule for a single old row. */
+const layoutTo = (end) => ({ tables: [{ tableId: "T1", range: rng(4, end, 0, 45) }],
+  protectedRanges: [{ protectedRangeId: 1, range: rng(0, 5, 0, 45) }, { protectedRangeId: 2, range: rng(5, end, 14, 45) }],
+  conditionalFormats: [{ ranges: [rng(204, 205, 0, 1)], booleanRule: { x: 0 } }, { ranges: [rng(5, end, 8, 9)], booleanRule: { x: 1 } }, { ranges: [rng(5, 5, 1, 2), rng(5, end, 1, 2)], booleanRule: { x: 2 } }] });
+const world = (rows = [], head = HEAD) => { const s = fakeSheets({ [META]: [[...META_IDS_HEADER]], [SALES]: salesGrid(), [REG]: regGrid(rows, head) }, TITLES); Object.assign(s.layout, layoutTo(5 + rows.length)); return s; };
 
 const lead = (n, extra = {}) => ({ id: `0000000${n}-aaaa-0000-0000-000000000000`, customer_name: `Test Person ${n}`, phone: `+97150111000${n}`, email: `t${n}@example.invalid`, source: "website",
   meta_leadgen_id: null, ctwa_clid: null, campaign_name: "Camp", ad_name: "Ad", created_at: "2026-11-20T11:00:00.000Z", updated_at: "2026-11-20T11:00:00.000Z", archived: false,
@@ -434,4 +449,80 @@ test("parseArgs: --backfill-register-timing, dry-run unless --execute; the two b
   assert.equal(parseArgs(["--backfill-register-timing"]).execute, false);
   assert.equal(parseArgs(["--backfill-register-timing", "--execute"]).execute, true);
   assert.throws(() => parseArgs(["--backfill-register-timing", "--backfill-register-ids"]), (e) => e.code === "usage");
+});
+
+// ---------- 2026-12-23: rows landed under the table and "Received at" was text, so dispatch skipped the leads ----------
+test("Received at is written as a real date value in Dubai time with the date format, and reads back / re-imports as the same moment", async () => {
+  const sheets = world(); const io = mk(); io.writeState({ ...io.readState(), register_watermark: "2026-11-20T09:00:00.000Z" });
+  const r = await run(sheets, osReader([lead(1, { created_at: "2026-12-22T20:17:31.000Z" })]), io);
+  assert.equal(r.exitCode, 0);
+  const at = `${REG}:6,${col("Received at")}`;
+  assert.equal(typeof sheets.raw[at], "number"); assert.equal(sheets.dateFmt[at], DATE_PATTERN);
+  assert.ok(Math.abs(sheets.raw[at] - (46379 + 17 / 1440)) < 1e-9); // 2026-12-23 00:17 Dubai
+  assert.equal(appended(sheets)[0][col("Received at")], "2026-12-23 00:17");
+  for (const h of ["Primary phone", "Client", "Master Lead ID"]) assert.equal(typeof sheets.raw[`${REG}:6,${col(h)}`], "string"); // nothing else became a number
+  assert.equal(stampToSerial("2026-12-22 上午16:40:00"), null); assert.equal(stampToSerial(""), null);
+});
+
+test("a new row takes the table, the protection and the whole-area formats with it, before the values are written", async () => {
+  const sheets = world([regRow({ "Master Lead ID": "LEGACY-1" })]); const io = mk(); io.writeState({ ...io.readState(), register_watermark: "2026-11-20T09:00:00.000Z" });
+  let endAtWrite = null; const ov = sheets.batchUpdateValues; sheets.batchUpdateValues = (id, d) => { if (id === REG) endAtWrite = sheets.layout.tables[0].range.endRowIndex; return ov.call(sheets, id, d); };
+  const r = await run(sheets, osReader([lead(1), lead(2)]), io);
+  assert.equal(r.exitCode, 0); assert.equal(endAtWrite, 8);
+  assert.deepEqual(sheets.layout, { ...layoutTo(8) }); // header protection and the single-row rule unchanged
+  await run(sheets, osReader([]), io); assert.equal(sheets.layoutCalls.length, 1); // nothing to do: no write
+});
+
+test("rows already below the table are healed on the next run even without a new lead; nothing is shrunk or typed", async () => {
+  const sheets = world([1, 2, 3, 4].map((n) => regRow({ "Master Lead ID": `LEGACY-${n}` }))); const io = mk(); io.writeState({ ...io.readState(), register_watermark: "2026-11-20T09:00:00.000Z" });
+  Object.assign(sheets.layout, layoutTo(6)); sheets.layout.conditionalFormats[1].ranges[0].endRowIndex = 20; const before = structuredClone(sheets.grids[REG]);
+  const r = await run(sheets, osReader([]), io);
+  assert.equal(r.exitCode, 0); assert.equal(sheets.layout.tables[0].range.endRowIndex, 9); assert.equal(sheets.layout.protectedRanges[1].range.endRowIndex, 9);
+  assert.equal(sheets.layout.conditionalFormats[1].ranges[0].endRowIndex, 20); assert.deepEqual(sheets.grids[REG], before); assert.equal(regWrites(sheets).length, 0);
+});
+
+test("a layout failure never holds a lead back: the row is written, the next run repairs it, three failures in a row are reported", async () => {
+  for (const mode of ["read", "write"]) {
+    const sheets = world(); const io = mk(); io.writeState({ ...io.readState(), register_watermark: "2026-11-20T09:00:00.000Z" }); const rd = osReader([lead(1)]);
+    sheets.inject.layout = mode; const r = await run(sheets, rd, io);
+    assert.equal(r.exitCode, 0); assert.match(r.summary.register.done.layout_error, /^http_/); assert.equal(appended(sheets).length, 1); assert.equal(rd.calls.marks.length, 1);
+    assert.equal((await run(sheets, rd, io)).exitCode, 0); const third = await run(sheets, rd, io); assert.equal(third.exitCode, 1); assert.match(third.summary.register.error, /^http_/);
+    sheets.inject.layout = null; const r2 = await run(sheets, rd, io);
+    assert.equal(r2.exitCode, 0); assert.equal(sheets.layout.tables[0].range.endRowIndex, 6); assert.equal(appended(sheets).length, 1);
+  }
+});
+
+test("layout guard: only downward growth up to the chosen row; a far stray row or a missing table changes nothing", async () => {
+  const sheets = world(); const policy = buildWritePolicy({ ...DEFAULTS, metaTab: "Registry", registerSheetId: REG, registerTab: "Lead Register", registerHeaderRow: 5 });
+  const g = guardSheets(sheets, policy); const blocked = (f) => assert.rejects(Promise.resolve().then(f), (e) => e.code === "write_blocked");
+  policy[REG].growTo = 10; const t = (after, before = rng(4, 8, 0, 45)) => g.extendTabLayout(REG, "Lead Register", [{ kind: "table", id: "T1", before, after }]);
+  await blocked(() => t(rng(4, 7, 0, 45))); await blocked(() => t(rng(4, 11, 0, 45))); await blocked(() => t(rng(5, 10, 0, 45))); await blocked(() => t(rng(4, 10, 0, 44)));
+  const cf = layoutTo(8).conditionalFormats[1];
+  const c = (after) => g.extendTabLayout(REG, "Lead Register", [{ kind: "cf", index: 1, before: cf, after }]);
+  await blocked(() => c({ ...cf, booleanRule: { x: 9 } })); await blocked(() => c({ ...cf, ranges: [] })); await blocked(() => g.extendTabLayout(REG, "Lead Register", [{ kind: "deleteTable", id: "T1" }]));
+  await blocked(() => g.extendTabLayout(META, "Registry", [])); await blocked(() => g.extendTabLayout(REG, "Other", []));
+  await blocked(() => g.formatDateCells(REG, "Lead Register", [{ row: 6, col: 6 }], DATE_PATTERN)); // row not chosen
+  policy[REG].writeRows.add(6); policy[REG].dateCols.add("G"); await blocked(() => g.formatDateCells(REG, "Lead Register", [{ row: 6, col: 7 }], DATE_PATTERN));
+  await t(rng(4, 10, 0, 45)); assert.equal(sheets.layout.tables[0].range.endRowIndex, 10);
+  assert.throws(() => planRegisterLayout(layoutTo(8), 900), (e) => e.code === "register_layout_too_far");
+  assert.throws(() => planRegisterLayout({ ...layoutTo(8), tables: [] }, 9), (e) => e.code === "register_table_missing");
+});
+
+test("the empty check is the last read before the values: a row typed in while the table grows is not overwritten", async () => {
+  const sheets = world(); const io = mk(); io.writeState({ ...io.readState(), register_watermark: "2026-11-20T09:00:00.000Z" });
+  const of = sheets.formatDateCells; sheets.formatDateCells = async (...a) => { sheets.grids[REG].push(["", "Walk-in typed by admin"]); return of.apply(sheets, a); };
+  const r = await run(sheets, osReader([lead(1)]), io);
+  assert.equal(r.summary.register.error, "register_target_not_empty"); assert.equal(appended(sheets)[0][1], "Walk-in typed by admin"); assert.equal(regWrites(sheets).length, 0);
+});
+
+test("date format refused: the lead is still written, with the date as text, and the run is reported", async () => {
+  const sheets = world(); const io = mk(); io.writeState({ ...io.readState(), register_watermark: "2026-11-20T09:00:00.000Z" });
+  sheets.formatDateCells = async () => { throw new SyncError("http_429", "x"); }; const rd = osReader([lead(1)]);
+  const r = await run(sheets, rd, io);
+  assert.equal(r.exitCode, 1); assert.equal(r.summary.register.error, "register_date_as_text"); assert.equal(appended(sheets)[0][col("Received at")], "2026-11-20 15:00"); assert.equal(rd.calls.marks.length, 1);
+});
+
+test("a sheet without its table is reported at once", async () => {
+  const sheets = world(); const io = mk(); io.writeState({ ...io.readState(), register_watermark: "2026-11-20T09:00:00.000Z" }); sheets.layout.tables = [];
+  const r = await run(sheets, osReader([lead(1)]), io); assert.equal(r.exitCode, 1); assert.equal(r.summary.register.error, "register_table_missing"); assert.equal(appended(sheets).length, 1);
 });

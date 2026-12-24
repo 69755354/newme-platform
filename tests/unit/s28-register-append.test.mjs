@@ -6,7 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { META_IDS_HEADER } from "../../src/lib/meta-ids-export.mjs";
 import { SyncError, BLUE, DEFAULTS, buildWritePolicy, columnIndex, columnLetter, guardSheets } from "../../src/lib/os-drive-sync.mjs";
-import { REGISTER_HEADER, WRITE_COLUMNS, DATE_PATTERN, planRegisterLayout, stampToSerial, startTimingText, masterLeadId, selectRegisterCandidates, checkRegisterHeader } from "../../src/lib/os-register-append.mjs";
+import { REGISTER_HEADER, WRITE_COLUMNS, DATE_PATTERN, rowFields, planRegisterLayout, stampToSerial, startTimingText, masterLeadId, selectRegisterCandidates, checkRegisterHeader } from "../../src/lib/os-register-append.mjs";
 import { buildIndexes, decideChange } from "../../src/lib/drive-sync.mjs";
 import { SOURCES, buildChanges, toTab } from "../../scripts/lib/drive-sync-sources.mjs";
 import { createIo, parseArgs, runRegisterIdBackfill, runRegisterTimingBackfill, runSync } from "../../scripts/os-drive-nas-sync.mjs";
@@ -66,8 +66,13 @@ function fakeSheets(grids, titles = { [META]: "Registry", [SALES]: "Home-owners"
       requests++; this.inserts.push({ after, count }); if (inject.layout === "write" || inject.insert-- > 0) throw new SyncError("http_400", "x");
       if (grids[id].length > after) grids[id].splice(after, 0, ...Array.from({ length: count }, () => []));
       for (const t of layout.tables) if (t.range.endRowIndex === after) t.range.endRowIndex += count;
+      // inject.autofill: what a sheet table does to inserted rows when the request itself does not empty them. "copy" = the formula cell of the
+      // row above (the phone column) shows up in every new row; "other" = content that is not a copy of the row above.
+      if (inject.autofill) { while (grids[id].length < after + count) grids[id].push([]); for (let r = after; r < after + count; r++) { grids[id][r] = []; if (inject.autofill === "copy") grids[id][r][2] = grids[id][after - 1]?.[2] ?? ""; else grids[id][r][1] = `not a copy ${this.inserts.length}`; } }
       return {};
     },
+    clears: [],
+    async clearInsertedRows(id, tab, { from, to }) { requests++; this.clears.push({ from, to }); for (let r = from; r <= to; r++) grids[id][r - 1] = []; return {}; },
     async formatDateCells(id, tab, cells, pattern) { requests++; for (const c of cells) dateFmt[`${id}:${c.row},${c.col}`] = pattern; return {}; },
     async getCells(id, ranges) {
       requests++;
@@ -571,4 +576,58 @@ test("staff typed right below the table after the plan was made: their row is no
   const ol = sheets.getTabLayout; let typed = false; sheets.getTabLayout = async (...a) => { if (!typed) { typed = true; sheets.grids[REG].push(["", "Walk-in"]); } return ol.apply(sheets, a); };
   const r = await run(sheets, osReader([lead(1)]), io);
   assert.equal(r.summary.register.error, "register_target_not_empty"); assert.equal(sheets.inserts.length, 0); assert.equal(sheets.grids[REG][6][1], "Walk-in"); assert.equal(sheets.grids[REG].length, 7);
+});
+
+// ---------- 2026-12-24 11:35-20:05, live: the last register row held its phone as a formula (typed as +971...). The sheet table copied it into
+// every inserted row, the "target must be empty" check refused the leads and each run inserted more rows (119 in 8.5 hours). ----------
+const typedPhoneRow = () => regRow({ "Master Lead ID": "LEGACY-1", Client: "Earlier Person", "Primary phone": "971500000005" }); // what a formula =971500000005 reads as
+
+test("last row's phone is a formula that the table copies into inserted rows: the copies are emptied and the lead is appended", async () => {
+  const sheets = world([typedPhoneRow()]); sheets.inject.headerLocked = true; sheets.inject.autofill = "copy"; const io = mk(); io.writeState({ ...io.readState(), register_watermark: "2026-11-20T09:00:00.000Z" });
+  const rd = osReader([lead(1), lead(2)]); const r = await run(sheets, rd, io);
+  assert.equal(r.exitCode, 0); assert.equal(r.summary.register.error, undefined); assert.equal(r.summary.register.done.appended, 2);
+  assert.deepEqual(sheets.inserts, [{ after: 6, count: 2 }]); assert.deepEqual(sheets.clears, [{ from: 7, to: 8 }]);
+  assert.equal(sheets.grids[REG].length, 8); assert.equal(sheets.grids[REG][5][col("Primary phone")], "971500000005"); // the existing row is untouched
+  assert.deepEqual([6, 7].map((i) => sheets.grids[REG][i][col("Primary phone")]), ["+971501110001", "+971501110002"]); assert.equal(rd.calls.marks.length, 2);
+  assert.equal(io.readState().register_insert_hold, undefined);
+});
+
+test("inserted rows that keep coming out filled with something that is not a copy: nothing is cleared or written, and after the second insert the table stops growing", async () => {
+  const sheets = world([typedPhoneRow()]); sheets.inject.headerLocked = true; sheets.inject.autofill = "other"; const io = mk(); io.writeState({ ...io.readState(), register_watermark: "2026-11-20T09:00:00.000Z" });
+  const rd = osReader([lead(1)]); const lengths = []; const errors = [];
+  for (let i = 0; i < 6; i++) { const r = await run(sheets, rd, io); assert.equal(r.exitCode, 1); errors.push(r.summary.register.error); lengths.push(sheets.grids[REG].length); }
+  // once could be a person typing into the new row (the usual "target not empty"); the second time in a row it is named and the inserts stop
+  assert.deepEqual(errors, ["register_target_not_empty", ...Array(5).fill("register_inserted_rows_not_empty")]);
+  assert.deepEqual(lengths, [7, 8, 8, 8, 8, 8]); assert.equal(sheets.inserts.length, 2); assert.equal(sheets.layout.tables[0].range.endRowIndex, 8);
+  assert.equal(sheets.clears.length, 0); assert.deepEqual([sheets.grids[REG][6][1], sheets.grids[REG][7][1]], ["not a copy 1", "not a copy 2"]); assert.equal(regWrites(sheets).length, 0); assert.equal(rd.calls.marks.length, 0);
+  assert.deepEqual([io.readState().register_insert_hold.from, io.readState().register_insert_hold.to, io.readState().register_insert_hold.strikes], [8, 8, 2]);
+  // somebody empties the rows: the lead is written there, still without a new insert, and the hold is forgotten
+  sheets.grids[REG][6] = []; sheets.grids[REG][7] = []; sheets.inject.autofill = null;
+  const r = await run(sheets, rd, io); assert.equal(r.exitCode, 0); assert.equal(sheets.inserts.length, 2); assert.equal(sheets.grids[REG][6][col("Primary phone")], "+971501110001"); assert.equal(io.readState().register_insert_hold, undefined);
+});
+
+test("the hold ends when the held rows were edited by somebody: one new insert is allowed", async () => {
+  const sheets = world([typedPhoneRow()]); sheets.inject.headerLocked = true; sheets.inject.autofill = "other"; const io = mk(); io.writeState({ ...io.readState(), register_watermark: "2026-11-20T09:00:00.000Z" });
+  const rd = osReader([lead(1)]); await run(sheets, rd, io); assert.equal(sheets.inserts.length, 1);
+  sheets.grids[REG][6] = regRow({ "Master Lead ID": "LEGACY-2", Client: "Walk-in typed by admin" }); sheets.inject.autofill = null;
+  const r = await run(sheets, rd, io); assert.equal(r.exitCode, 0); assert.deepEqual(sheets.inserts[1], { after: 7, count: 1 }); assert.equal(sheets.grids[REG][6][col("Client")], "Walk-in typed by admin"); assert.equal(sheets.grids[REG][7][col("Primary phone")], "+971501110001");
+});
+
+test("guard: values may be emptied only on rows this run inserted itself", async () => {
+  const sheets = world([typedPhoneRow()]); const policy = buildWritePolicy({ ...DEFAULTS, metaTab: "Registry", registerSheetId: REG, registerTab: "Lead Register", registerHeaderRow: 5 });
+  const g = guardSheets(sheets, policy); const blocked = (o, id = REG, tab = "Lead Register") => assert.rejects(Promise.resolve().then(() => g.clearInsertedRows(id, tab, o)), (e) => e.code === "write_blocked");
+  await blocked({ from: 6, to: 6 }); await blocked({ from: 7, to: 7 }); // nothing inserted yet
+  policy[REG].insertAfter = 6; sheets.inject.insert = 1; await assert.rejects(g.insertBlankRows(REG, "Lead Register", { after: 6, count: 2 })); await blocked({ from: 7, to: 8 }); // a failed insert opens nothing
+  await g.insertBlankRows(REG, "Lead Register", { after: 6, count: 2 });
+  await blocked({ from: 6, to: 8 }); await blocked({ from: 7, to: 9 }); await blocked({ from: 5, to: 5 }); await blocked({ from: 8, to: 7 }); await blocked({ from: 7, to: 8 }, REG, "Other"); await blocked({ from: 7, to: 8 }, META, "Registry");
+  await g.clearInsertedRows(REG, "Lead Register", { from: 7, to: 8 }); assert.deepEqual(sheets.clears, [{ from: 7, to: 8 }]); assert.equal(sheets.grids[REG][5][col("Client")], "Earlier Person");
+});
+
+test("phones go to the register as text for form and WhatsApp leads alike (never a number, never a formula)", async () => {
+  const sheets = world(); sheets.inject.headerLocked = true; const io = mk(); io.writeState({ ...io.readState(), register_watermark: "2026-11-20T09:00:00.000Z" });
+  const form = lead(1, { source: "fb", meta_leadgen_id: "1234567890123456", phone: "+971501110001" }); const wa = lead(2, { source: "whatsapp", ctwa_clid: "clid-2", phone: "971501110002" });
+  const r = await run(sheets, osReader([form, wa]), io); assert.equal(r.exitCode, 0);
+  const c = col("Primary phone"); const written = [6, 7].map((row) => sheets.raw[`${REG}:${row},${c}`]);
+  assert.deepEqual(written, ["+971501110001", "971501110002"]); assert.ok(written.every((v) => typeof v === "string"));
+  for (const l of [form, wa, lead(3, { phone: 971501110003 })]) assert.equal(typeof rowFields(l)["Primary phone"], "string");
 });

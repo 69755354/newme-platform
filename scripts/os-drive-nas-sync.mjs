@@ -226,18 +226,47 @@ export function registerSummary(r, cfg) {
  * Make table (with its dropdowns), protection and conditional formats reach needRow, then read them back. Runs every sync, so a missed run heals itself.
  * The table grows by blank rows inserted at its end, only when a read right before shows nothing below it. When rows already lie below, only a
  * direct range change can help, which Google refuses while the header row is locked to the owner: reported at once as register_rows_below_table.
+ *
+ * Inserted rows must end up EMPTY (live 2026-12-24: the table copied a formula of its last row, a phone typed as +971..., into every inserted row;
+ * the rows looked used, nothing was written and every run inserted more). So after an insert the new rows are read back: values that are only copies
+ * of the row above are emptied (the guard lets this run empty the rows it inserted itself, nothing else); anything else is left alone and remembered
+ * in state.register_insert_hold. After the second time in a row, while those very rows still hold the same content at the end of the table, no further
+ * row is inserted: failing runs cannot make the table longer than two inserts, and the run says register_inserted_rows_not_empty.
  */
-async function extendRegisterLayout({ guarded, policy, id, tab, headerRow, needRow }) {
+const anyValue = (rows) => (rows ?? []).some((r) => (r ?? []).some((v) => String(v ?? "").trim() !== ""));
+async function extendRegisterLayout({ guarded, policy, id, tab, headerRow, needRow, state = {}, saveState = () => {} }) {
   let done = 0; let failed = null; let below = false;
   const plan = async () => planRegisterLayout(await guarded.getTabLayout(id, tab), needRow, headerRow);
+  const rowsOf = (from, to) => guarded.getValues(id, `${a1Tab(tab)}!A${from}:${REGISTER.lastColumn}${to}`);
   let ops = await plan();
   for (let attempt = 0; attempt < 2; attempt++) {
     const end = ops.find((o) => o.kind === "table")?.before.endRowIndex;
     if (end === undefined) break;
-    below = (await guarded.getValues(id, `${a1Tab(tab)}!A${end + 1}:${REGISTER.lastColumn}`)).some((r) => (r ?? []).some((v) => String(v ?? "").trim() !== ""));
+    below = anyValue(await guarded.getValues(id, `${a1Tab(tab)}!A${end + 1}:${REGISTER.lastColumn}`));
     if (below) break;
+    // Rows an earlier run inserted that did not come out empty. Once could be a person typing into the new row at that very moment; twice in a
+    // row is the sheet itself filling inserted rows. From then on, while those rows sit unchanged at the end of the table, nothing more is inserted.
+    const hold = state.register_insert_hold; let strikes = 0;
+    if (hold) {
+      if (hold.to === end && hashText(JSON.stringify(await rowsOf(hold.from, hold.to))) === hold.hash) strikes = hold.strikes ?? 1;
+      if (strikes >= 2) throw new SyncError("register_inserted_rows_not_empty", "rows inserted earlier at the end of the register table are not empty; not inserting again");
+    }
+    const first = end + 1; const last = needRow;
     policy[id].insertAfter = end;
-    try { await guarded.insertBlankRows(id, tab, { after: end, count: needRow - end }); done += 1; } catch (e) { failed = e; } finally { policy[id].insertAfter = null; }
+    let inserted = false;
+    try { await guarded.insertBlankRows(id, tab, { after: end, count: needRow - end }); done += 1; inserted = true; } catch (e) { failed = e; } finally { policy[id].insertAfter = null; }
+    if (inserted) {
+      let rows = await rowsOf(first, last);
+      if (anyValue(rows)) {
+        const above = (await rowsOf(end, end))[0] ?? [];
+        const onlyCopies = rows.every((r) => (r ?? []).every((v, c) => String(v ?? "").trim() === "" || String(v) === String(above[c] ?? "")));
+        if (onlyCopies) { await guarded.clearInsertedRows(id, tab, { from: first, to: last }); rows = await rowsOf(first, last); }
+      }
+      if (anyValue(rows)) {
+        state.register_insert_hold = { from: first, to: last, hash: hashText(JSON.stringify(rows)), strikes: strikes + 1 }; saveState();
+        if (strikes + 1 >= 2) throw new SyncError("register_inserted_rows_not_empty", "rows inserted at the end of the register table did not come out empty twice; nothing written");
+      } else if (hold) { delete state.register_insert_hold; saveState(); }
+    }
     ops = await plan();
   }
   policy[id].growTo = needRow;
@@ -259,7 +288,7 @@ async function executeRegister({ reg, guarded, policy, osReader, io, state, cfg,
   WRITE_COLUMNS.forEach((n) => policy[id].writeCols.add(columnLetter(head.index[n])));
   const dateCol = head.index[DATE_COLUMN]; policy[id].dateCols.add(columnLetter(dateCol));
   // A layout problem never holds a lead back: the row is written anyway, the run is reported as failed and the next run tries again.
-  const extend = async (needRow) => { try { out.layout_extended = (out.layout_extended ?? 0) + await extendRegisterLayout({ guarded, policy, id, tab, headerRow: cfg.registerHeaderRow, needRow }); delete out.layout_error; state.register_layout_failures = 0; } catch (e) { out.layout_error = e instanceof SyncError ? e.code : "register_layout_failed"; } };
+  const extend = async (needRow) => { try { out.layout_extended = (out.layout_extended ?? 0) + await extendRegisterLayout({ guarded, policy, id, tab, headerRow: cfg.registerHeaderRow, needRow, state, saveState: () => io.writeState(state) }); delete out.layout_error; state.register_layout_failures = 0; } catch (e) { out.layout_error = e instanceof SyncError ? e.code : "register_layout_failed"; } };
   if (!plan.appends.length) await extend(plan.lastRow);
   for (const m of plan.droppedPending) delete state.register_pending[m];
   if (plan.appends.length) {
@@ -272,6 +301,8 @@ async function executeRegister({ reg, guarded, policy, osReader, io, state, cfg,
       const first = lastRow + 1; const last = first + todo.length - 1;
       todo.forEach((_, i) => { policy[id].writeRows.add(first + i); policy[id].formatRows.add(first + i); });
       await extend(last); // before the values, so the row is inside the table with its dropdowns when dispatch sees it
+      // the one layout problem that does hold the lead back: the target rows are the inserted rows, and they are not empty. Said by its own name.
+      if (out.layout_error === "register_inserted_rows_not_empty") throw new SyncError("register_inserted_rows_not_empty", "rows inserted at the end of the register table are not empty; nothing written");
       // Without the date format a serial would show as a bare number: write that run's date as text instead of holding the lead back.
       let asDate = true;
       try { await guarded.formatDateCells(id, tab, todo.map((_, i) => ({ row: first + i, col: dateCol })), DATE_PATTERN); } catch (e) { if (e?.code === "write_blocked") throw e; asDate = false; out.date_error = "register_date_as_text"; }
@@ -295,7 +326,7 @@ async function executeRegister({ reg, guarded, policy, osReader, io, state, cfg,
       if (bad.length) throw new SyncError("readback_mismatch", `register read-back mismatch on ${bad.length} cell(s)`);
       changes.push({ ts, sheet: "lead_register", action: "append", row: sheetRow, lead_ref: leadRef(a.lead.id), master_lead_id: a.master, columns: expectedCells(a.row).length });
     }
-    flush(); out.appended = plan.appends.length;
+    flush(); out.appended = plan.appends.length; delete state.register_insert_hold;
   }
   // colour + note: freshly appended rows, plus rows of an earlier run that crashed before the format was applied
   const toFormat = [...plan.appends.map((a) => ({ ...a, ms: now() })),

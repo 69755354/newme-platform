@@ -142,6 +142,18 @@ test("insertBlankRows empties exactly the rows it inserts, in the same request",
   assert.ok(clean.repeatCell.fields.split(",").includes("userEnteredValue"));
 });
 
+test("register values are sent RAW (a string stays text: +971... is never parsed as a formula) and inserted rows are emptied by value only", async () => {
+  const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048, privateKeyEncoding: { type: "pkcs8", format: "pem" }, publicKeyEncoding: { type: "spki", format: "pem" } });
+  const calls = [];
+  const fetchImpl = async (url, init) => { calls.push({ url, body: init.body && typeof init.body === "string" ? JSON.parse(init.body) : null }); return { ok: true, status: 200, json: async () => ({ access_token: "t", expires_in: 3600, sheets: [{ properties: { sheetId: 7, title: "T" } }] }) }; };
+  const c = createSheetsClient({ serviceAccount: { client_email: "a@b", private_key: privateKey, token_uri: "https://token" }, fetchImpl });
+  await c.batchUpdateValues("id", [{ range: "'T'!C7", values: [["+971500000001"]] }]);
+  const put = calls.find((x) => /values:batchUpdate$/.test(x.url)); assert.equal(put.body.valueInputOption, "RAW"); assert.deepEqual(put.body.data[0].values, [["+971500000001"]]);
+  await c.clearInsertedRows("id", "T", { from: 11, to: 12 });
+  const clear = calls.filter((x) => /:batchUpdate$/.test(x.url) && !/values:batchUpdate$/.test(x.url)).pop().body.requests;
+  assert.equal(clear.length, 1); assert.deepEqual(clear[0].repeatCell, { range: { sheetId: 7, startRowIndex: 10, endRowIndex: 12 }, cell: {}, fields: "userEnteredValue" });
+});
+
 test("guard: sales sheet accepts only single X cells below the header; no appends; unknown sheet blocked", async () => {
   const sheets = fakeSheets({ [META]: metaGrid(), [SALES]: salesGrid([sRow("+971500000001")]) });
   const g = guardSheets(sheets, buildWritePolicy({ ...DEFAULTS, metaTab: "Registry" }));

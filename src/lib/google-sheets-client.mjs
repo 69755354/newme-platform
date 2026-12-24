@@ -113,9 +113,16 @@ export function createSheetsClient({ serviceAccount, fetchImpl = fetch, sleep = 
     async insertBlankRows(id, tab, { after, count }) {
       const sheetId = await this.getSheetId(id, tab);
       return api(`${id}:batchUpdate`, { method: "POST", idempotent: false, body: { requests: [
-        { insertDimension: { range: { sheetId, dimension: "ROWS", startIndex: after, endIndex: after + count }, inheritFromBefore: true } }, // false leaves the table as it was (tried on a copy)
+        { insertDimension: { range: { sheetId, dimension: "ROWS", startIndex: after, endIndex: after + count }, inheritFromBefore: true } }, // false leaves the table as it was (tried on a test tab again 2026-12-24: the table does not grow)
         { repeatCell: { range: { sheetId, startRowIndex: after, endRowIndex: after + count }, cell: {}, fields: "userEnteredFormat.backgroundColor,userEnteredValue" } }, // the row above is coloured as "written by OS"; a table also copies its formulas down (a phone typed as +971... is one), so the new rows are emptied in the same step
       ] } }, "insert rows");
+    },
+    /** Empty the values of whole sheet rows from..to (1-based, inclusive); formats stay. See guardSheets: only rows this run inserted itself. */
+    async clearInsertedRows(id, tab, { from, to }) {
+      const sheetId = await this.getSheetId(id, tab);
+      return api(`${id}:batchUpdate`, { method: "POST", body: { requests: [
+        { repeatCell: { range: { sheetId, startRowIndex: from - 1, endRowIndex: to }, cell: {}, fields: "userEnteredValue" } },
+      ] } }, "clear inserted rows");
     },
     /** Date number format on single cells (the value itself is written separately as a serial number). */
     async formatDateCells(id, tab, cells, pattern) {

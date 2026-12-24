@@ -171,10 +171,19 @@ export function guardSheets(sheets, policy) {
       return sheets.extendTabLayout(id, tab, ops);
     },
     /** Append-only register: blank rows only directly after the row the worker just checked to be the table's last one with nothing below it (nothing can be moved). */
-    insertBlankRows(id, tab, { after, count }) {
+    async insertBlankRows(id, tab, { after, count }) {
       const rule = policy[id];
       if (!rule?.appendOnly || tab !== rule.tab || !Number.isInteger(after) || after !== rule.insertAfter || after < rule.minRow - 1 || !Number.isInteger(count) || count < 1 || count > MAX_INSERT_ROWS) throw new SyncError("write_blocked", "row insert outside the end of the register table");
-      return sheets.insertBlankRows(id, tab, { after, count });
+      const res = await sheets.insertBlankRows(id, tab, { after, count });
+      for (let r = after + 1; r <= after + count; r++) rule.insertedRows.add(r); // only after a clear answer: these rows did not exist before this run
+      return res;
+    },
+    /** Append-only register: values may be emptied only on rows this very run inserted (a table copies formulas of its last row into them). Never an existing row. */
+    clearInsertedRows(id, tab, { from, to }) {
+      const rule = policy[id];
+      if (!rule?.appendOnly || tab !== rule.tab || !Number.isInteger(from) || !Number.isInteger(to) || from > to || to - from >= MAX_INSERT_ROWS || from < rule.minRow) throw new SyncError("write_blocked", "row clear outside the rows inserted by this run");
+      for (let r = from; r <= to; r++) if (!rule.insertedRows.has(r)) throw new SyncError("write_blocked", "row clear outside the rows inserted by this run");
+      return sheets.clearInsertedRows(id, tab, { from, to });
     },
     /** Append-only register: the date format goes only on date columns of rows this run chose. */
     formatDateCells(id, tab, cells, pattern) {
@@ -190,7 +199,7 @@ export function guardSheets(sheets, policy) {
  * chosen and re-checked empty by the worker) and writeCols (the 8 intake columns); formatting only on the same rows/columns. Nothing existing is editable. minRow keeps the header and the banner out.
  */
 export function buildRegisterPolicy({ registerSheetId, registerTab, registerHeaderRow }) {
-  return { [registerSheetId]: { tab: registerTab, cells: /^$^/, formatCells: /^[A-Z]{1,2}\d+$/, minRow: registerHeaderRow + 1, append: false, appendOnly: true, formatRows: new Set(), writeRows: new Set(), writeCols: new Set(), dateCols: new Set(), growTo: 0, insertAfter: null } };
+  return { [registerSheetId]: { tab: registerTab, cells: /^$^/, formatCells: /^[A-Z]{1,2}\d+$/, minRow: registerHeaderRow + 1, append: false, appendOnly: true, formatRows: new Set(), writeRows: new Set(), writeCols: new Set(), dateCols: new Set(), growTo: 0, insertAfter: null, insertedRows: new Set() } };
 }
 
 export function buildWritePolicy({ metaSheetId, metaTab, salesSheetId, salesTab, clidColumn, registerSheetId = null, registerTab = null, registerHeaderRow = 5 }) {

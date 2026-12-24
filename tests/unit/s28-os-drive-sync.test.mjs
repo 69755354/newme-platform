@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { generateKeyPairSync } from "node:crypto";
 import test from "node:test";
 import { META_IDS_HEADER } from "../../src/lib/meta-ids-export.mjs";
 import { SyncError } from "../../src/lib/os-drive-sync.mjs";
@@ -125,6 +126,20 @@ test("sheets client retries 429 and 503 with backoff and honours the request bud
   const tight = createSheetsClient({ serviceAccount: sa, fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ access_token: "t", values: [] }) }), maxRequests: 2 });
   await tight.getValues("i", "A1");
   await assert.rejects(() => tight.getValues("i", "A1"), /budget/);
+});
+
+// 2026-12-24, live: the last register row held a phone as a formula (=971...); the table copied it into every inserted row, so the
+// "rows must be empty" check refused all new leads and each run added more such rows.
+test("insertBlankRows empties exactly the rows it inserts, in the same request", async () => {
+  const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048, privateKeyEncoding: { type: "pkcs8", format: "pem" }, publicKeyEncoding: { type: "spki", format: "pem" } });
+  const bodies = [];
+  const fetchImpl = async (url, init) => { if (/:batchUpdate$/.test(url)) bodies.push(JSON.parse(init.body)); return { ok: true, status: 200, json: async () => ({ access_token: "t", expires_in: 3600, sheets: [{ properties: { sheetId: 7, title: "T" } }] }) }; };
+  const c = createSheetsClient({ serviceAccount: { client_email: "a@b", private_key: privateKey, token_uri: "https://token" }, fetchImpl });
+  await c.insertBlankRows("id", "T", { after: 10, count: 2 });
+  assert.equal(bodies.length, 1); const [insert, clean] = bodies[0].requests;
+  assert.deepEqual([insert.insertDimension.range.startIndex, insert.insertDimension.range.endIndex], [10, 12]);
+  assert.deepEqual(clean.repeatCell.range, { sheetId: 7, startRowIndex: 10, endRowIndex: 12 }); assert.deepEqual(clean.repeatCell.cell, {});
+  assert.ok(clean.repeatCell.fields.split(",").includes("userEnteredValue"));
 });
 
 test("guard: sales sheet accepts only single X cells below the header; no appends; unknown sheet blocked", async () => {

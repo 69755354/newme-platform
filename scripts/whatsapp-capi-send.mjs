@@ -14,8 +14,8 @@ import { buildWhatsAppCapiPayload, sendWhatsAppCapiPayload, WA_CAPI_EVENT_MAX_AG
 const WA_CAPI_TABLE = "whatsapp_capi_events";
 const MAX_ATTEMPTS = 5;
 // A LeadSubmitted event that will not be sent is parked by setting attempts to the maximum while the status stays pending (the
-// status CHECK has no value for it, so no migration). The number also records why: 5 = the customer's words never qualified,
-// 6 = sales said the lead is invalid. To release one by hand: set attempts back to 0.
+// status CHECK has no value for it, so no migration). The number also records why: 5 = held for another reason (before 12-28: the customer's words never
+// qualified; since then: the words said "not a customer"), 6 = sales said the lead is invalid. To release one by hand: set attempts back to 0.
 const PARKED_UNQUALIFIED = MAX_ATTEMPTS;
 const PARKED_SALES_INVALID = MAX_ATTEMPTS + 1;
 // Rows read per run. Only `limit` of them are processed; the rest of the window lets events for leads rated poor (skipped, left
@@ -26,12 +26,14 @@ const COLUMNS = "id, lead_id, waba_id, ctwa_clid, event_name, event_time, value,
 export async function sendWhatsAppCapiEvents(db, { execute = false, limit = 50, clock = () => Date.now(),
   send = sendWhatsAppCapiPayload, env = process.env } = {}) {
   if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new Error("Invalid send limit");
+  // Way back to the rule of 12-22 without a release: WA_CAPI_LEADSUBMITTED_RULE=qualified_only. Any other value: the 12-28 rule.
+  const qualifiedOnly = env.WA_CAPI_LEADSUBMITTED_RULE === "qualified_only";
   const queue = await db.from("whatsapp_capi_events").select(COLUMNS)
     .in("status", ["pending", "failed", "sending"]).lt("attempts", MAX_ATTEMPTS)
     .order("created_at", { ascending: true }).limit(SCAN_ROWS);
   if (queue.error) throw new Error("WhatsApp CAPI queue unavailable");
   const summary = { mode: execute ? "execute" : "dry_run", examined: 0, delivered: 0, failed: 0, busy: 0,
-    review_required: 0, errors: 0, exhausted: 0, review_pending: 0, skipped_rated_bad: 0, held_unqualified: 0, skipped_unqualified: 0, skip_mark_failed: 0, sales_valid: 0, held_sales_invalid: 0, skipped_sales_invalid: 0 };
+    review_required: 0, errors: 0, exhausted: 0, review_pending: 0, skipped_rated_bad: 0, held_unqualified: 0, skipped_unqualified: 0, skip_mark_failed: 0, sales_valid: 0, held_sales_invalid: 0, skipped_sales_invalid: 0, held_not_customer: 0, released_ad_conversation: 0 };
   // A failed event that used every attempt is never picked up again: surface it so the operator sees it.
   const exhausted = await db.from("whatsapp_capi_events").select("id").in("status", ["failed", "sending"]).gte("attempts", MAX_ATTEMPTS).limit(100);
   if (exhausted.error) throw new Error("WhatsApp CAPI queue unavailable");
@@ -52,13 +54,15 @@ export async function sendWhatsAppCapiEvents(db, { execute = false, limit = 50, 
       // the same reading of "sales said invalid" as for LeadSubmitted (rating, or the stage marked fake while unrated)
       if (salesFeedbackVerdict({ lead: { quality: rated?.quality, stage: rated?.stage } }).verdict === "invalid") { summary.skipped_rated_bad++; continue; }
     }
-    // Sam 12-22 ("leads serve sales"): for LeadSubmitted the sales feedback is read first. Valid -> send once, whatever the customer
-    // wrote. Invalid -> not sent. No feedback yet (default / empty values) -> the customer's own words decide (stage answer + place,
-    // or an explicit project need; attachments never count). An event that may not be sent stays pending untouched and is judged again
-    // on every run, so later feedback or a later answer still releases it. Once 7 days old it is parked: status stays pending but
-    // attempts is set to the maximum (5 = words never qualified, 6 = sales said invalid), which takes it out of the queue query and out
-    // of the alerts (exhausted counts only failed/sending). 7 days is also the age Meta accepts for the click time, so feedback that
-    // arrives later cannot be sent. Other events are unaffected.
+    // Sam 12-28: a LeadSubmitted event (ad conversation with a click id) is sent on the next run unless the lead is clearly invalid:
+    // sales said invalid, or - while sales have said nothing - the customer's own words say "not a customer" (job seeker, supplier,
+    // no project, by accident). Sales saying valid always sends. See src/lib/whatsapp-capi-qualify.mjs. An event that may not be
+    // sent stays pending untouched and is judged again on every run, so later feedback still releases it. Once 7 days old it is
+    // parked: status stays pending but attempts is set to the maximum (5 = the words said not a customer, 6 = sales said invalid),
+    // which takes it out of the queue query and out of the alerts (exhausted counts only failed/sending). 7 days is also the age
+    // Meta accepts for the click time. Events held under the earlier "qualified only" rule were left untouched (attempts unchanged),
+    // so they go out on the first run of this version while younger than 7 days. Other events are unaffected.
+    // With WA_CAPI_LEADSUBMITTED_RULE=qualified_only the rule of 12-22 applies instead (sales valid, or the customer's words qualify).
     if (row.event_name === "LeadSubmitted") {
       let action = "hold"; let reason = "none";
       try {
@@ -87,7 +91,7 @@ export async function sendWhatsAppCapiEvents(db, { execute = false, limit = 50, 
           }
           qualification = evaluateLeadQualification({ messages: history });
         }
-        const decision = decideLeadSubmitted({ sales, qualification });
+        const decision = decideLeadSubmitted({ sales, qualification, qualifiedOnly });
         reason = decision.reason;
         action = planQualifiedSend({ eventName: row.event_name, createdAtMs: Date.parse(row.created_at || ""), eventTimeSec: Number(row.event_time),
           nowMs: clock(), qualification: decision });
@@ -96,7 +100,7 @@ export async function sendWhatsAppCapiEvents(db, { execute = false, limit = 50, 
       // A row left in "sending" by a run that stopped is parked too once its lease is over.
       const stale = row.status === "sending" && !(Date.parse(row.lease_until || "") > clock());
       if (action === "hold" || (action === "skip" && row.status !== "pending" && row.status !== "failed" && !stale)) {
-        summary.held_unqualified++; if (reason === "sales_invalid") summary.held_sales_invalid++;
+        summary.held_unqualified++; if (reason === "sales_invalid") summary.held_sales_invalid++; if (reason === "not_a_customer") summary.held_not_customer++;
         continue;
       }
       if (action === "skip") {
@@ -113,6 +117,8 @@ export async function sendWhatsAppCapiEvents(db, { execute = false, limit = 50, 
       }
       // Counted when the event is released for sending by the sales feedback (also in a dry run); delivery is reported by `delivered`.
       if (reason === "sales_valid" && summary.examined < limit) summary.sales_valid++;
+      // Released only because it is an ad conversation (no sales feedback, words neither qualify nor say "not a customer").
+      if (reason === "ad_conversation" && summary.examined < limit) summary.released_ad_conversation++;
     }
     if (summary.examined >= limit) break;
     summary.examined++;

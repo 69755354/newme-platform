@@ -1,10 +1,24 @@
 // Gate for the WhatsApp CAPI LeadSubmitted event. Pure functions: no database access, shared by
 // scripts/whatsapp-capi-send.mjs and node:test.
 //
-// Owner's rule (Sam 2026-12-22): "leads serve sales" - what sales say about a lead comes first.
-//   A. Sales said the lead is valid  -> send once, whatever the customer wrote (salesFeedbackVerdict = "valid").
-//   B. Sales said the lead is invalid -> an event not yet sent is not sent (verdict "invalid"). A sent event is never taken back.
-//   C. Sales have not said anything (default / empty / system-written values) -> the customer's own words decide (rules 1 and 3 below).
+// Owner's rule (Sam 2026-12-28, replaces the "qualified only" rule of 12-22 for the moment of sending): the ad set learns from what
+// we send back, and a small budget gives too few qualified conversations to learn from. So a LeadSubmitted event - which exists only
+// for a conversation that came from an ad and carries Meta's click id - is sent on the next run, unless the lead is clearly invalid:
+//   - sales said the lead is invalid (salesFeedbackVerdict = "invalid": rated poor / fake / job seeker / duplicate, or stage fake) - the
+//     same reading that keeps a QualifiedLead event back (skipped_rated_bad in the sender), or
+//   - the customer's own words say they are not a customer (isJobSeekerText: looking for a job, selling to us, "no project", contacted
+//     us by accident) while sales have not said anything. Sales saying "valid" overrides the words.
+// Nothing else holds the event back: the place / stage / project-need rules below no longer decide whether it is sent, they only name
+// the reason in the summary (stage_and_text, project_need, or ad_conversation when neither applies). QualifiedLead, the stronger
+// signal, is queued and sent exactly as before.
+// The earlier rule stays available as a switch for going back without a release: with WA_CAPI_LEADSUBMITTED_RULE=qualified_only in
+// the sender's environment the event is again sent only when sales said valid or the words qualify (qualifiedOnly below).
+// A sent event is never taken back (Meta has no way to do that); people whom sales later call invalid are handled outside this file.
+//
+// How sales feedback is read (unchanged, Sam 2026-12-22 "leads serve sales"):
+//   A. Sales said the lead is valid  -> send, whatever the customer wrote (salesFeedbackVerdict = "valid").
+//   B. Sales said the lead is invalid -> an event not yet sent is not sent (verdict "invalid").
+//   C. Sales have not said anything (default / empty / system-written values) -> sent unless the words say "not a customer".
 // Sales feedback is read from what already reaches the OS database, nothing new is asked from sales:
 //   - leads.quality: written only by a person (OS rating, or the "Lead quality" dropdown of the Lead Register / the salespeople's
 //     sheets through the twice-daily drive sync: Qualified->good, Nurture->normal, Valid->valid, Not fit/Low->poor, Invalid/Fake->fake,
@@ -15,7 +29,8 @@
 //     dropdown, amount and written Day 1-5 feedback that shows drawings / quotation / site visit / meeting).
 //   An explicit rating wins over those softer signs in both directions. A lost lead is not "invalid" (real projects are lost too).
 //
-// Without sales feedback a LeadSubmitted event is sent only when ANY of these holds for the customer's (inbound) messages:
+// The customer's (inbound) messages are still read for the reason reported in the summary. A conversation counts as "qualified by
+// its words" when ANY of these holds (since 12-28 this no longer decides whether the event is sent):
 //   1. place + stage: the customer answered the construction-stage question (list/button option stage_* or the words
 //      design / construction / renovation / moved in, English or Arabic) AND typed where the project is. A typed text is a
 //      place only when it names a UAE emirate, city or community from src/lib/uae-places.mjs (any length: "JVC", "Mirdif",
@@ -35,8 +50,8 @@
 //      Sentences that decline ("I don't need a quotation", "not interested", "لا أريد") are left out before this is judged;
 //      "price" / "how much" alone is not a request.
 // A conversation in which the customer is looking for a job (CV, vacancy, وظيفة ...) never qualifies through its words.
-// An event that may not be sent stays pending and is judged again on every run with the latest sales feedback and messages; once it
-// is 7 days old (also the age limit Meta accepts for the click time) it is parked (see the sender).
+// An event that may not be sent (clearly invalid) stays pending and is judged again on every run with the latest sales feedback and
+// messages; once it is 7 days old (also the age limit Meta accepts for the click time) it is parked (see the sender).
 
 import { namesUaePlace } from "./uae-places.mjs";
 
@@ -378,13 +393,14 @@ export function salesFeedbackVerdict({ lead = null, hasQualifiedEvent = false } 
  * Judge the customer's own words (used only while sales have not said anything).
  * messages: [{direction, message_type, body}] for the lead's conversation(s), oldest first; templates: extra pre-filled sentences.
  * Returns { qualified, reason } where reason is stage_and_text | project_need | none. Attachments are ignored.
+ * notCustomer: true is added when the words say the person is not a customer (job seeker, supplier, no project, by accident).
  */
 export function evaluateLeadQualification({ messages = [], templates = [] } = {}) {
   const inbound = (messages || []).filter(isInbound);
   const typedOf = new Map();
   for (const m of inbound) { const typed = handwrittenText(m, templates); if (typed) typedOf.set(m, typed); }
   const everything = [...typedOf.values()];
-  if (isJobSeekerText(everything.join(" \n "))) return { qualified: false, reason: "none" };
+  if (isJobSeekerText(everything.join(" \n "))) return { qualified: false, reason: "none", notCustomer: true };
   // A later "no need, signed with another company" takes back what was asked before it; what comes after it counts again.
   const kept = afterWithdrawal(everything);
   let withdrawnAt = -1;
@@ -412,13 +428,17 @@ export function evaluateLeadQualification({ messages = [], templates = [] } = {}
 }
 
 /**
- * Sales feedback first, the customer's words second: { send, reason } for a LeadSubmitted event.
- * reason: sales_valid | sales_invalid | stage_and_text | project_need | none.
+ * { send, reason } for a LeadSubmitted event (an ad conversation with a click id): sent unless clearly invalid.
+ * reason: sales_valid | sales_invalid | not_a_customer | stage_and_text | project_need | ad_conversation.
+ * qualification may be null (messages not read because sales already decided).
+ * qualifiedOnly: the rule of 12-22 - without sales feedback only a conversation whose words qualify is sent (reason "none" otherwise).
  */
-export function decideLeadSubmitted({ sales = null, qualification = null } = {}) {
+export function decideLeadSubmitted({ sales = null, qualification = null, qualifiedOnly = false } = {}) {
   if (sales?.verdict === "valid") return { send: true, reason: "sales_valid" };
   if (sales?.verdict === "invalid") return { send: false, reason: "sales_invalid" };
-  return qualification?.qualified === true ? { send: true, reason: qualification.reason } : { send: false, reason: "none" };
+  if (qualifiedOnly === true) return qualification?.qualified === true ? { send: true, reason: qualification.reason } : { send: false, reason: "none" };
+  if (qualification?.notCustomer === true) return { send: false, reason: "not_a_customer" };
+  return { send: true, reason: qualification?.qualified === true ? qualification.reason : "ad_conversation" };
 }
 
 /**

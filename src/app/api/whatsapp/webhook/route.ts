@@ -92,17 +92,18 @@ export async function POST(request: Request) {
     // Click-to-WhatsApp attribution: match or create the lead and keep the ad click id. It runs
     // for the same verified body, is idempotent per message id and customer phone, and a failure
     // makes Meta retry the whole delivery, so no ad lead is lost. Ids, times and the text of text messages are
-    // stored (S21), plus a voice note's media id until it is converted to text; media links and ad body text never are.
+    // stored (S21), plus a voice note's media id until it is converted to text and a customer file's media id, name and caption; media links and ad body text never are.
     let adFailed = false;
     if (adLeadsEnabled()) {
       try {
         const adEvents = extractWhatsAppAdEvents(payload, (channels ?? []) as PilotChannel[], writeTime)
           .filter(event => isWhatsAppEventFresh(Date.parse(event.occurred_at), writeTime))
-          .map(event => (pilotFailed ? { ...event, body: null, media_id: undefined } : event));
+          .map(event => (pilotFailed ? { ...event, body: null, media_id: undefined, media_body: undefined } : event));
         if (adEvents.length) {
           const summary = await recordWhatsAppAdEvents(supabaseAdmin, adEvents, { createOrganic: organicLeadsEnabled() });
           adFailed = summary.failed > 0;
           if (summary.voice_failed) logger.error({ operation: "whatsapp_webhook", code: "voice_media_id_not_stored" }, "voice note will not be converted to text");
+          if (summary.media_failed) logger.error({ operation: "whatsapp_webhook", code: "customer_media_id_not_stored" }, "customer file will not be saved");
         }
       } catch { adFailed = true; }
     }

@@ -30,8 +30,8 @@ test("a voice note keeps its media id and nothing else about the file", () => {
   for (const leak of ["lookaside", "sha256", "abc", "audio/ogg"]) assert.equal(JSON.stringify(event).includes(leak), false, leak);
 });
 
-test("other media never carry a media id, and a malformed id is dropped", () => {
-  assert.equal("media_id" in read({ type: "image", image: { id: "1234567890123" } }), false);
+test("media that are not kept never carry a media id, and a malformed id is dropped", () => {
+  assert.equal("media_id" in read({ type: "sticker", sticker: { id: "1234567890123" } }), false);
   assert.equal(voiceMediaId({ type: "document", document: { id: "1234567890123" } }), null);
   for (const id of [42, "", "12", "../1234567", "1234567 ", null]) assert.equal(voiceMediaId({ type: "audio", audio: { id } }), null);
 });

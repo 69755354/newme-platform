@@ -5,7 +5,8 @@ import { waPhoneKey } from "./lead-contact.mjs";
 // What is kept: the customer's phone number (needed to match or create the lead, exactly as the
 // CRM already stores it), the ad referral ids and, since S21, the text of text messages (`body`).
 // Media, reactions and other message kinds keep only a kind marker (`body_kind`). Ad body text,
-// captions and media links are never copied out of the webhook body. One exception: a voice note's media id (voiceMediaId).
+// and media links are never copied out of the webhook body. Exceptions: a voice note's media id (voiceMediaId) and, since
+// 2026-12-28, a customer's document / image / video: its media id, file name and caption (customerMedia).
 import { isWhatsAppEventFresh } from "./whatsapp-pilot.mjs";
 import { adIdFromRefCode } from "./whatsapp-ref-codes.mjs";
 
@@ -58,6 +59,34 @@ export function voiceMediaId(message) {
 }
 /** What the row shows until the host job (newme-wa-voice) replaces it with the text. That job matches this exact prefix. */
 export const VOICE_PENDING_PREFIX = "[Voice message, converting to text] #";
+
+/**
+ * A file the customer sent (document, image or video): its media id (digits only), file name and caption. Owner decision
+ * 2026-12-28: files customers send (drawings above all) are kept. Stickers, locations and contacts still keep a marker only.
+ * The file itself is fetched by a host job (tools/wa_media); no link is ever stored. Null when there is no usable id.
+ */
+export const MEDIA_PENDING = Object.freeze({ document: "[Document, saving a copy]", image: "[Image, saving a copy]", video: "[Video, saving a copy]" });
+// One line, no control or text-direction characters: the name is shown to staff as it is.
+const oneLine = (value, max) => typeof value === "string" ? value.replace(/[\u0000-\u001f\u007f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, " ").replace(/\s+/g, " ").trim().slice(0, max) : "";
+export function customerMedia(message) {
+  const type = message?.type;
+  if (!Object.hasOwn(MEDIA_PENDING, type)) return null;
+  const part = message[type];
+  const id = part?.id;
+  if (typeof id !== "string" || !/^[0-9]{5,32}$/.test(id)) return null;
+  const caption = typeof part.caption === "string" ? clean(part.caption).slice(0, 1000) : "";
+  return { id, filename: type === "document" ? oneLine(part.filename, 200) : "", caption };
+}
+/**
+ * What the row shows until the host job has saved the file: "[Document, saving a copy] plan.pdf #<media id>", the customer's
+ * caption on the following lines. The job matches these exact prefixes and the trailing "#<digits>" of the first line, then
+ * rewrites the first line ("[Document] plan.pdf (PDF, 3 pages, 1.2 MB)"); the caption stays as the customer wrote it.
+ */
+export function mediaPendingBody(type, media) {
+  if (!media || !Object.hasOwn(MEDIA_PENDING, type)) return null;
+  const first = [MEDIA_PENDING[type], media.filename, `#${media.id}`].filter(Boolean).join(" ");
+  return (media.caption ? `${first}\n${media.caption}` : first).slice(0, MAX_MESSAGE_BODY);
+}
 
 /** Meta's click id is a url-safe token; anything else is treated as absent. */
 export function normalizeCtwaClid(raw) {
@@ -135,6 +164,7 @@ export function extractWhatsAppAdEvents(payload, channels, now = Date.now()) {
         }
         // A replay of the same message keeps the first copy's click id.
         if (previous && (previous.referral || !referral)) continue;
+        const media = inbound ? customerMedia(message) : null;
         events.set(key, {
           waba_id: channel.waba_id,
           phone_number_id: channel.phone_number_id,
@@ -147,6 +177,7 @@ export function extractWhatsAppAdEvents(payload, channels, now = Date.now()) {
           body,
           body_kind: messageBodyKind(message.type, body),
           ...(voiceMediaId(message) ? { media_id: voiceMediaId(message) } : {}),
+          ...(media ? { media_id: media.id, media_body: mediaPendingBody(message.type, media) } : {}),
           occurred_at: new Date(time).toISOString(),
           profile_name: inbound ? names.get(customer) ?? null : null,
           referral,

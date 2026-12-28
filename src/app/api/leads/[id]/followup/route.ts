@@ -30,6 +30,8 @@ async function suggestions(leadId: string) {
   if (!ids.length) return { conversations: 0, extraction: { fields: [] as ReturnType<typeof extractLeadFields>["fields"] } };
   const { data: messages, error } = await supabaseAdmin.from("whatsapp_message_events")
     .select("message_id, direction, body").in("conversation_id", ids).eq("direction", "inbound").not("body", "is", null)
+    // A file row's text is the file's name and caption (2026-12-28), not something the customer said about the project.
+    .not("message_type", "in", "(document,image,video)")
     .order("occurred_at", { ascending: true }).limit(MAX_MESSAGES);
   if (error) throw new Error("message_query_failed");
   return {

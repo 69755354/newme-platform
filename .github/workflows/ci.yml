@@ -726,6 +726,13 @@ jobs:
           createdb --template history newme_whatsapp_history_test
           PGDATABASE=newme_whatsapp_history_test psql -v ON_ERROR_STOP=1 -q -f tests/database/s25-whatsapp-history.sql
 
+      # Salesperson WhatsApp numbers (purpose sales): own tables, existing lead linked by phone, no lead / Meta event /
+      # notification, admin and boss read only. Rolled back.
+      - name: Salesperson WhatsApp channels
+        run: |
+          createdb --template history newme_whatsapp_sales_test
+          PGDATABASE=newme_whatsapp_sales_test psql -v ON_ERROR_STOP=1 -q -f tests/database/whatsapp-sales-channels.sql
+
       # S31 corrections: null-safe phone confirmation, canonical phone matching, newer twins re-evaluated when an
       # older candidate changes, live delivery promotes a backfilled history row. Rolled back.
       - name: Dispatch and history corrections (S31)

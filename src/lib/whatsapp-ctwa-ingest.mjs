@@ -3,6 +3,7 @@
 // one lead per customer phone (see record_whatsapp_ad_event in the S18 migration).
 import { notifyNewLead } from "./lead-intake-notify.mjs";
 import { MEDIA_PENDING, normalizeWhatsAppPhoneKey, VOICE_PENDING_PREFIX } from "./whatsapp-ctwa.mjs";
+import { recordWhatsAppSalesEvents } from "./whatsapp-sales.mjs";
 
 export function organicLeadsEnabled(env = process.env) {
   return env.WHATSAPP_ORGANIC_LEADS_ENABLED !== "false";
@@ -107,4 +108,12 @@ export async function recordWhatsAppAdEvents(db, events, { createOrganic = true,
     }
   }
   return summary;
+}
+
+// Salesperson numbers (purpose 'sales'): the route calls these two; the intake writer above is not involved.
+export { extractWhatsAppSalesEvents, partitionChannelsByPurpose, salesChannelsEnabled } from "./whatsapp-sales.mjs";
+export async function recordSalesEventsForRoute(db, events) {
+  const internalKeys = new Set(internalNumberKeys());
+  for (const k of await staffPhoneKeys(db)) internalKeys.add(k);
+  return recordWhatsAppSalesEvents(db, events, { internalKeys, normalizeKey: normalizeWhatsAppPhoneKey });
 }

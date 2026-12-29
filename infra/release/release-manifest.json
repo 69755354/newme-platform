@@ -332,10 +332,10 @@
       "sha256": "48891317e29e07d26f66f1f2419d3127a9c0fadfdb867e72a9ca4ba4c2f38728"
     },
     {
-      "$comment": "Salesperson WhatsApp numbers (purpose sales): whatsapp_pilot_channels purpose check widened to also allow sales; new tables whatsapp_sales_conversations and whatsapp_sales_messages (RLS: select for active admin and boss only, no client write grants), view whatsapp_sales_waiting (security invoker), and the one writer public.record_whatsapp_sales_message(jsonb) (security definer, pinned search_path, service role only). Additive: no existing row, policy, grant or routine changes; no intake table (whatsapp_conversations, whatsapp_message_events, whatsapp_capi_events, whatsapp_pilot_events) is written by it and it never writes leads.",
+      "$comment": "Salesperson WhatsApp numbers (purpose sales): whatsapp_pilot_channels purpose check widened to also allow sales; new tables whatsapp_sales_conversations and whatsapp_sales_messages (RLS: select for active admin and boss only, no client write grants), view whatsapp_sales_waiting (security invoker), backfilled column on the messages, and the two writers public.record_whatsapp_sales_message(jsonb) (live) and public.record_whatsapp_sales_history(jsonb) (one-time history sync, batches of at most 500) (security definer, pinned search_path, service role only). Additive: no existing row, policy, grant or routine changes; no intake table (whatsapp_conversations, whatsapp_message_events, whatsapp_capi_events, whatsapp_pilot_events) is written by it and it never writes leads.",
       "version": "20261229100000",
       "file": "20261229100000_whatsapp_sales_channels.sql",
-      "sha256": "f5e84dcd74bc657965241882c1154914873d22f7aa9d82072977ce5e52f330e0"
+      "sha256": "b94f472892c0c55aa4880bbf24980ff7f2a94ba40b746bc39b5a677e5524cd8e"
     }
   ],
   "companions": [
@@ -755,7 +755,7 @@
         {
           "name": "whatsapp-sales-channels",
           "expect": true,
-          "sql": "SELECT coalesce((SELECT count(*)=2 AND bool_and(c.relrowsecurity) AND bool_and(NOT has_table_privilege('anon',c.oid,'SELECT,INSERT,UPDATE,DELETE')) AND bool_and(NOT has_table_privilege('authenticated',c.oid,'INSERT,UPDATE,DELETE')) AND bool_and(has_table_privilege('authenticated',c.oid,'SELECT')) FROM pg_catalog.pg_class c WHERE c.relnamespace='public'::regnamespace AND c.relname IN ('whatsapp_sales_conversations','whatsapp_sales_messages') AND c.relkind='r') AND (SELECT count(*)=1 AND bool_and(p.prosecdef) AND bool_and(p.proconfig @> ARRAY['search_path=pg_catalog, public, pg_temp']::text[]) AND bool_and(has_function_privilege('service_role',p.oid,'EXECUTE')) AND bool_and(NOT has_function_privilege('anon',p.oid,'EXECUTE')) AND bool_and(NOT has_function_privilege('authenticated',p.oid,'EXECUTE')) FROM pg_catalog.pg_proc p WHERE p.oid=to_regprocedure('public.record_whatsapp_sales_message(jsonb)')),false)"
+          "sql": "SELECT coalesce((SELECT count(*)=2 AND bool_and(c.relrowsecurity) AND bool_and(NOT has_table_privilege('anon',c.oid,'SELECT,INSERT,UPDATE,DELETE')) AND bool_and(NOT has_table_privilege('authenticated',c.oid,'INSERT,UPDATE,DELETE')) AND bool_and(has_table_privilege('authenticated',c.oid,'SELECT')) FROM pg_catalog.pg_class c WHERE c.relnamespace='public'::regnamespace AND c.relname IN ('whatsapp_sales_conversations','whatsapp_sales_messages') AND c.relkind='r') AND (SELECT count(*)=1 FROM information_schema.columns WHERE table_schema='public' AND table_name='whatsapp_sales_messages' AND column_name='backfilled' AND is_nullable='NO') AND (SELECT count(*)=2 AND bool_and(p.prosecdef) AND bool_and(p.proconfig @> ARRAY['search_path=pg_catalog, public, pg_temp']::text[]) AND bool_and(has_function_privilege('service_role',p.oid,'EXECUTE')) AND bool_and(NOT has_function_privilege('anon',p.oid,'EXECUTE')) AND bool_and(NOT has_function_privilege('authenticated',p.oid,'EXECUTE')) FROM pg_catalog.pg_proc p WHERE p.oid IN (to_regprocedure('public.record_whatsapp_sales_message(jsonb)'),to_regprocedure('public.record_whatsapp_sales_history(jsonb)'))),false)"
         }
       ]
     }

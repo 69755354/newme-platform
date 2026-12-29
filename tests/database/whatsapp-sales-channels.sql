@@ -122,8 +122,74 @@ select pg_temp.expect((select count(*) = 0 from public.whatsapp_sales_messages w
 select pg_temp.expect(pg_temp.sqlstate_of($q$select public.record_whatsapp_sales_message('{"message_id":"broken"}'::jsonb)$q$) = '22023', 'invalid-event-raises');
 select pg_temp.expect(pg_temp.sqlstate_of($q$select public.record_whatsapp_sales_message(jsonb_build_object('channel_id','5a000000-0000-4000-8000-000000000002','waba_id','922222222','phone_number_id','900000002','customer_phone','971500000001','message_id','n1','occurred_at','2026-12-29T09:55:00Z'))$q$) = '22023', 'missing-direction-raises');
 
+-- 8b. history writer (backfilled rows)
+insert into public.leads (id, source, customer_name, phone, created_at) values ('5a100000-0000-4000-8000-000000000011', 'website', 'History Lead', '+971500000201', '2026-05-01T08:00:00Z');
+create or replace function pg_temp.h(p_msg text, p_dir text, p_at text, p_cust text default '971500000201', p_body text default 'old words', p_kind text default 'text',
+  p_waba text default '922222222', p_phone_id text default '900000002', p_internal boolean default false) returns jsonb language sql as $$
+  select jsonb_build_object('waba_id', p_waba, 'phone_number_id', p_phone_id, 'customer_phone', p_cust, 'direction', p_dir, 'message_id', p_msg,
+    'message_type', case when p_kind = 'media' then 'image' else 'text' end, 'occurred_at', p_at, 'body', p_body, 'body_kind', p_kind, 'internal', p_internal)
+$$;
+select public.record_whatsapp_sales_history(jsonb_build_array(
+  pg_temp.h('h1', 'inbound',  '2026-06-01T08:00:00Z'),
+  pg_temp.h('h2', 'outbound', '2026-06-01T08:05:00Z', p_body => 'old reply'),
+  pg_temp.h('h3', 'inbound',  '2026-06-01T08:06:00Z', p_body => 'SECRET CAPTION', p_kind => 'media'),
+  jsonb_build_object('message_id', 'broken'),
+  pg_temp.h('h9', 'inbound',  '2026-06-01T08:07:00Z', p_waba => '999999999'),
+  pg_temp.h('h8', 'inbound',  '2999-01-01T00:00:00Z'),
+  to_jsonb('not an object'::text)
+)) as hr1 \gset
+select pg_temp.expect((:'hr1'::jsonb->>'inserted')::int = 3 and (:'hr1'::jsonb->>'duplicate')::int = 0 and (:'hr1'::jsonb->>'rejected')::int = 4, 'history-three-stored-four-rejected-none-fatal');
+select pg_temp.expect((select bool_and(backfilled) and count(*) = 3 from public.whatsapp_sales_messages where message_id in ('h1', 'h2', 'h3')), 'history-rows-marked-backfilled');
+select pg_temp.expect((select body = 'old words' and direction = 'inbound' and source = 'messages' and occurred_at = '2026-06-01T08:00:00Z' and owner_profile_id = 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee' from public.whatsapp_sales_messages where message_id = 'h1'), 'history-message-fields');
+select pg_temp.expect((select body is null and body_kind = 'media' from public.whatsapp_sales_messages where message_id = 'h3'), 'history-media-marker-only');
+select pg_temp.expect((select lead_id = '5a100000-0000-4000-8000-000000000011' and inbound_count = 2 and outbound_count = 1 and first_inbound_at = '2026-06-01T08:00:00Z'
+  and last_inbound_at = '2026-06-01T08:06:00Z' and last_outbound_at = '2026-06-01T08:05:00Z' from public.whatsapp_sales_conversations where customer_key = '971500000201' and channel_id = '5a000000-0000-4000-8000-000000000002'), 'history-links-existing-lead-and-recomputes-once');
+select pg_temp.expect((select count(*) = 1 and bool_and(last_inbound_from_history) from public.whatsapp_sales_waiting where customer_key = '971500000201'), 'waiting-view-marks-history-conversation');
+-- replay
+select public.record_whatsapp_sales_history(jsonb_build_array(pg_temp.h('h1', 'inbound', '2026-06-01T08:00:00Z'), pg_temp.h('h2', 'outbound', '2026-06-01T08:05:00Z'), pg_temp.h('h3', 'inbound', '2026-06-01T08:06:00Z', p_kind => 'media'))) as hr2 \gset
+select pg_temp.expect((:'hr2'::jsonb->>'inserted')::int = 0 and (:'hr2'::jsonb->>'duplicate')::int = 3 and (select count(*) = 3 from public.whatsapp_sales_messages where message_id in ('h1', 'h2', 'h3')), 'history-replay-is-idempotent');
+-- the same message twice in one batch is one row
+select public.record_whatsapp_sales_history(jsonb_build_array(pg_temp.h('d1', 'inbound', '2026-06-02T08:00:00Z'), pg_temp.h('d1', 'inbound', '2026-06-02T08:00:00Z'))) as hr3 \gset
+select pg_temp.expect((:'hr3'::jsonb->>'inserted')::int = 1 and (:'hr3'::jsonb->>'duplicate')::int = 1, 'duplicate-inside-one-batch');
+-- history first, live later: promoted, never duplicated
+select public.record_whatsapp_sales_message(pg_temp.a('h1', 'inbound', '2026-06-01T08:00:00Z', p_cust => '971500000201', p_body => 'old words')) as lr1 \gset
+select pg_temp.expect(not (:'lr1'::jsonb->>'duplicate')::boolean and (select count(*) = 1 and bool_and(not backfilled) from public.whatsapp_sales_messages where message_id = 'h1' and channel_id = '5a000000-0000-4000-8000-000000000002'), 'live-after-history-promotes-without-duplicate');
+select public.record_whatsapp_sales_message(pg_temp.a('h1', 'inbound', '2026-06-01T08:00:00Z', p_cust => '971500000201', p_body => 'old words')) as lr2 \gset
+select pg_temp.expect((:'lr2'::jsonb->>'duplicate')::boolean, 'second-live-delivery-is-duplicate');
+-- live first, history later: the live row wins and is not changed
+select public.record_whatsapp_sales_message(pg_temp.a('lv1', 'inbound', '2026-06-03T08:00:00Z', p_cust => '971500000201', p_body => 'live words'));
+select public.record_whatsapp_sales_history(jsonb_build_array(pg_temp.h('lv1', 'inbound', '2026-06-03T08:00:00Z', p_body => 'history copy words'))) as hr4 \gset
+select pg_temp.expect((:'hr4'::jsonb->>'inserted')::int = 0 and (:'hr4'::jsonb->>'duplicate')::int = 1
+  and (select count(*) = 1 and bool_and(body = 'live words' and not backfilled) from public.whatsapp_sales_messages where message_id = 'lv1'), 'history-after-live-changes-nothing');
+-- the last inbound is now live: the view says so
+select pg_temp.expect((select count(*) = 1 and bool_and(not last_inbound_from_history) from public.whatsapp_sales_waiting where customer_key = '971500000201'), 'waiting-view-live-inbound-not-history');
+-- staff phones in history: no text, not linked, flagged
+select public.record_whatsapp_sales_history(jsonb_build_array(
+  pg_temp.h('hs1', 'inbound', '2026-06-01T09:00:00Z', p_cust => '971500000099', p_body => 'staff history words'),
+  pg_temp.h('hs2', 'inbound', '2026-06-01T09:01:00Z', p_cust => '971500000088', p_body => 'listed staff words', p_internal => true))) as hr5 \gset
+select pg_temp.expect((:'hr5'::jsonb->>'inserted')::int = 2 and (select count(*) = 2 and bool_and(body is null) and bool_and(body_kind = 'other') from public.whatsapp_sales_messages where message_id in ('hs1', 'hs2'))
+  and (select bool_and(is_internal) and bool_and(lead_id is null) from public.whatsapp_sales_conversations where customer_key in ('971500000099', '971500000088')), 'history-staff-no-text-no-link');
+select pg_temp.expect(not exists (select 1 from public.whatsapp_sales_messages where body like '%staff history words%' or body like '%listed staff words%'), 'no-staff-history-text-anywhere');
+-- unknown number: stored, never a lead; archived lead not linked
+select public.record_whatsapp_sales_history(jsonb_build_array(pg_temp.h('hu1', 'inbound', '2026-06-01T10:00:00Z', p_cust => '971500000301'), pg_temp.h('hu2', 'inbound', '2026-06-01T10:01:00Z', p_cust => '971500000003')));
+select pg_temp.expect((select count(*) = 2 and bool_and(lead_id is null) from public.whatsapp_sales_conversations where customer_key in ('971500000301', '971500000003') and channel_id = '5a000000-0000-4000-8000-000000000002'), 'history-unknown-or-archived-not-linked');
+-- intake channel, disabled channel and wrong ids are refused; batch limits
+select public.record_whatsapp_sales_history(jsonb_build_array(
+  pg_temp.h('hx1', 'inbound', '2026-06-01T10:00:00Z', p_waba => '911111111', p_phone_id => '900000001'),
+  pg_temp.h('hx2', 'inbound', '2026-06-01T10:00:00Z', p_waba => '933333333', p_phone_id => '900000004'),
+  pg_temp.h('hx3', 'inbound', '2026-06-01T10:00:00Z', p_cust => '15550000002'))) as hr6 \gset
+select pg_temp.expect((:'hr6'::jsonb->>'inserted')::int = 0 and (:'hr6'::jsonb->>'rejected')::int = 3 and not exists (select 1 from public.whatsapp_sales_messages where message_id like 'hx%'), 'history-wrong-channels-refused');
+select pg_temp.expect(pg_temp.sqlstate_of($q$select public.record_whatsapp_sales_history((select jsonb_agg(jsonb_build_object('message_id', g)) from generate_series(1, 501) g))$q$) = '22023', 'history-batch-over-500-refused');
+select pg_temp.expect(pg_temp.sqlstate_of($q$select public.record_whatsapp_sales_history('{"a":1}'::jsonb)$q$) = '22023', 'history-non-array-refused');
+select pg_temp.expect((public.record_whatsapp_sales_history('[]'::jsonb)->>'inserted')::int = 0, 'history-empty-batch-ok');
+-- the same customer's history on a second sales number is a separate conversation
+select public.record_whatsapp_sales_history(jsonb_build_array(pg_temp.h('hb1', 'inbound', '2026-06-01T08:00:00Z', p_waba => '911111111', p_phone_id => '900000003')));
+select pg_temp.expect((select count(distinct id) = 2 from public.whatsapp_sales_conversations where customer_key = '971500000201'), 'history-separate-conversation-per-channel');
+-- the writers' text: lock order and the one-recompute shape are part of the definition
+select pg_temp.expect((select p.prosrc like '%hashtextextended%' and p.prosrc like '%order by 1%' and p.prosrc like '%any(v_conv_ids)%' from pg_proc p where p.oid = to_regprocedure('public.record_whatsapp_sales_history(jsonb)')), 'history-writer-locks-in-fixed-order-and-recomputes-per-conversation');
+
 -- 9. the intake side is untouched: no lead, no intake conversation or message, no Meta event, no pilot event, no notification
-select pg_temp.expect((select count(*) = :leads_before + 1 from public.leads), 'no-lead-created-by-the-writer');  -- +1 is the fixture inserted in step 5
+select pg_temp.expect((select count(*) = :leads_before + 2 from public.leads), 'no-lead-created-by-the-writers');  -- +2 are the fixtures inserted in steps 5 and 8b
 select pg_temp.expect((select count(*) = :conv_before from public.whatsapp_conversations), 'intake-conversations-untouched');
 select pg_temp.expect((select count(*) = :msg_before from public.whatsapp_message_events), 'intake-messages-untouched');
 select pg_temp.expect((select count(*) = :capi_before from public.whatsapp_capi_events), 'no-meta-event-queued');
@@ -139,6 +205,7 @@ select pg_temp.expect(pg_temp.sqlstate_of($q$insert into public.whatsapp_sales_m
 select pg_temp.expect(pg_temp.sqlstate_of($q$update public.whatsapp_sales_messages set body = 'x'$q$) = '42501', 'client-cannot-update');
 select pg_temp.expect(pg_temp.sqlstate_of($q$delete from public.whatsapp_sales_conversations$q$) = '42501', 'client-cannot-delete');
 select pg_temp.expect(pg_temp.sqlstate_of($q$select public.record_whatsapp_sales_message('{}'::jsonb)$q$) = '42501', 'client-cannot-call-the-writer');
+select pg_temp.expect(pg_temp.sqlstate_of($q$select public.record_whatsapp_sales_history('[]'::jsonb)$q$) = '42501', 'client-cannot-call-the-history-writer');
 select set_config('request.jwt.claims', '{"sub":"cccccccc-cccc-cccc-cccc-cccccccccccc","role":"authenticated","iat":' || (extract(epoch from now())::bigint + 5) || '}', true);
 select pg_temp.expect((select count(*) = 0 from public.whatsapp_sales_messages), 'other-sales-reads-nothing');
 select set_config('request.jwt.claims', '{"sub":"ffffffff-ffff-ffff-ffff-ffffffffffff","role":"authenticated","iat":' || (extract(epoch from now())::bigint + 5) || '}', true);
@@ -177,8 +244,8 @@ select pg_temp.expect(not has_table_privilege('authenticated', 'public.whatsapp_
   and has_table_privilege('service_role', 'public.whatsapp_sales_messages', 'select')
   and (select relrowsecurity from pg_class where oid = 'public.whatsapp_sales_messages'::regclass)
   and (select relrowsecurity from pg_class where oid = 'public.whatsapp_sales_conversations'::regclass), 'table-posture');
-select pg_temp.expect((select p.prosecdef and p.proconfig @> array['search_path=pg_catalog, public, pg_temp']::text[] and has_function_privilege('service_role', p.oid, 'execute')
-  and not has_function_privilege('anon', p.oid, 'execute') and not has_function_privilege('authenticated', p.oid, 'execute')
-  from pg_proc p where p.oid = to_regprocedure('public.record_whatsapp_sales_message(jsonb)')), 'writer-posture');
+select pg_temp.expect((select count(*) = 2 and bool_and(p.prosecdef and p.proconfig @> array['search_path=pg_catalog, public, pg_temp']::text[] and has_function_privilege('service_role', p.oid, 'execute')
+  and not has_function_privilege('anon', p.oid, 'execute') and not has_function_privilege('authenticated', p.oid, 'execute'))
+  from pg_proc p where p.oid in (to_regprocedure('public.record_whatsapp_sales_message(jsonb)'), to_regprocedure('public.record_whatsapp_sales_history(jsonb)'))), 'writer-posture');
 select pg_temp.expect((select reloptions @> array['security_invoker=true']::text[] from pg_class where oid = 'public.whatsapp_sales_waiting'::regclass), 'view-is-security-invoker');
 rollback;

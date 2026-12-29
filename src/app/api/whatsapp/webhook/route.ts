@@ -6,7 +6,7 @@ import { extractWhatsAppAdEvents } from "@/lib/whatsapp-ctwa.mjs";
 import { extractWhatsAppHistory, hasHistorySyncFields, historySyncEnabled, recordWhatsAppHistory, MAX_HISTORY_WEBHOOK_BYTES } from "@/lib/whatsapp-history.mjs";
 import { logger } from "@/lib/logger";
 import { markIntakeDegraded } from "@/lib/intake-degraded.mjs";
-import { adLeadsEnabled, extractWhatsAppSalesEvents, organicLeadsEnabled, partitionChannelsByPurpose, recordSalesEventsForRoute, recordWhatsAppAdEvents, salesChannelsEnabled } from "@/lib/whatsapp-ctwa-ingest.mjs";
+import { adLeadsEnabled, extractWhatsAppSalesEvents, extractWhatsAppSalesHistory, organicLeadsEnabled, partitionChannelsByPurpose, recordSalesEventsForRoute, recordSalesHistoryForRoute, recordWhatsAppAdEvents, salesChannelsEnabled } from "@/lib/whatsapp-ctwa-ingest.mjs";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -134,6 +134,23 @@ export async function POST(request: Request) {
         if (intakeEventCount === 0) return reply({ error: "sales_event_write_failed" }, 503);
       }
     }
+    // History of salesperson numbers goes ONLY to the sales history writer (never to the intake history writer) and its
+    // phone contacts are not stored at all. A failed batch answers 503 (after the intake history below has run) when this
+    // delivery had no intake events, so Meta re-sends; the writer is idempotent. Logs carry codes and counts only.
+    let salesHistoryFailed = false;
+    if (split.sales.length && salesChannelsEnabled() && historySyncEnabled() && hasHistorySyncFields(payload)) {
+      try {
+        const parsed = extractWhatsAppSalesHistory(payload, split.sales, writeTime);
+        if (parsed.declined) logger.warn({ operation: "whatsapp_webhook", code: "sales_history_declined", count: parsed.declined }, "salesperson number history sharing declined");
+        if (parsed.no_phone) logger.warn({ operation: "whatsapp_webhook", code: "sales_history_no_phone", count: parsed.no_phone }, "salesperson history messages without a phone number skipped");
+        if (parsed.messages.length) {
+          const summary = await recordSalesHistoryForRoute(supabaseAdmin, parsed.messages);
+          if (summary.rejected) logger.warn({ operation: "whatsapp_webhook", code: "sales_history_rejected", count: summary.rejected }, "salesperson history entries rejected");
+          salesHistoryFailed = summary.failed > 0;
+        }
+      } catch { salesHistoryFailed = true; }
+      if (salesHistoryFailed) logger.error({ operation: "whatsapp_webhook", code: "sales_history_write_failed" }, "salesperson whatsapp history not stored");
+    }
     // One-time coexistence sync (S25): chat history and phone contacts are stored as backfilled rows only.
     // They never reach the lead writer, the follow-up monitor or Meta. A failed write answers 503 so Meta
     // retries the delivery; rows already stored are skipped by the database.
@@ -146,6 +163,7 @@ export async function POST(request: Request) {
         }
       } catch { return reply({ error: "history_write_failed" }, 503); }
     }
+    if (salesHistoryFailed && intakeEventCount === 0) return reply({ error: "sales_history_write_failed" }, 503);
     return reply({ received: true });
   } catch {
     // Do not log raw bodies, customer identifiers, secrets or database errors.

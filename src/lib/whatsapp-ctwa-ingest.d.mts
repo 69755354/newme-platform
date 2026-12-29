@@ -26,3 +26,13 @@ export function recordSalesEventsForRoute(
   db: { from?: (table: string) => any; rpc: (name: string, args: Record<string, unknown>) => PromiseLike<{ data: Record<string, unknown> | null; error: unknown }> },
   events: WhatsAppSalesEvent[],
 ): Promise<WhatsAppSalesSummary>;
+export interface WhatsAppSalesHistoryParsed {
+  messages: Array<Omit<WhatsAppSalesEvent, "channel_id" | "source">>; declined: number; no_phone: number; skipped_group: number;
+}
+export interface WhatsAppSalesHistorySummary { messages: number; inserted: number; duplicate: number; rejected: number; failed: number }
+export function extractWhatsAppSalesHistory(payload: unknown, salesChannels: unknown[], now?: number): WhatsAppSalesHistoryParsed;
+export function recordSalesHistoryForRoute(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  db: { from?: (table: string) => any; rpc: (name: string, args: Record<string, unknown>) => PromiseLike<{ data: Record<string, unknown> | null; error: unknown }> },
+  messages: WhatsAppSalesHistoryParsed["messages"],
+): Promise<WhatsAppSalesHistorySummary>;

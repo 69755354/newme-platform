@@ -116,3 +116,90 @@ export async function recordWhatsAppSalesEvents(db, events, { internalKeys, norm
   }
   return summary;
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// One-time coexistence history of a sales number. A separate parser from the intake one (whose results must not change):
+// Meta may omit `thread.id` and `from` (phone number unavailable), so the customer phone is taken from the thread id, then
+// thread.context.wa_id, then from / to. A user message without `from` but with `from_user_id` is inbound. A message with no
+// phone anywhere is counted, never guessed. No accept_since limit for history, but the age must be sane.
+// ---------------------------------------------------------------------------------------------------------------------
+export const SALES_HISTORY_BATCH = 500;
+export const SALES_HISTORY_MAX_AGE_DAYS = 200;
+const SKIP_TYPES = new Set(["unsupported", "unknown", "system", "call"]);
+
+export function extractWhatsAppSalesHistory(payload, salesChannels, now = Date.now()) {
+  const out = { messages: [], declined: 0, no_phone: 0, skipped_group: 0 };
+  if (payload?.object !== "whatsapp_business_account" || !Array.isArray(payload.entry)) return out;
+  const configured = new Map((Array.isArray(salesChannels) ? salesChannels : []).filter((c) => c?.enabled && c.purpose === "sales").map((c) => [c.phone_number_id, c]));
+  const seen = new Set();
+  const oldest = now - SALES_HISTORY_MAX_AGE_DAYS * 86_400_000;
+  for (const entry of payload.entry) {
+    for (const change of Array.isArray(entry?.changes) ? entry.changes : []) {
+      if (change?.field !== "history") continue;
+      const value = change.value;
+      const channel = configured.get(value?.metadata?.phone_number_id);
+      if (!channel || entry.id !== channel.waba_id || value.messaging_product !== "whatsapp") continue;
+      const business = digitsOf(channel.business_phone);
+      const display = typeof value.metadata.display_phone_number === "string" ? value.metadata.display_phone_number.replace(/[ ()+.-]/g, "") : null;
+      if (!business || digitsOf(display) !== business) continue;
+      for (const chunk of Array.isArray(value.history) ? value.history : []) {
+        if (Array.isArray(chunk?.errors) && chunk.errors.length) out.declined += 1;
+        for (const thread of Array.isArray(chunk?.threads) ? chunk.threads : []) {
+          if (typeof thread?.id === "string" && thread.id.includes("@")) { out.skipped_group += 1; continue; }
+          const threadPhone = digitsOf(thread?.id) ?? digitsOf(thread?.context?.wa_id);
+          for (const message of Array.isArray(thread?.messages) ? thread.messages : []) {
+            if (typeof message?.id !== "string" || !message.id || message.id.length > 256) continue;
+            if (typeof message.type !== "string" || !/^[a-z_]{1,40}$/.test(message.type) || SKIP_TYPES.has(message.type) || message.errors) continue;
+            const from = digitsOf(message.from);
+            const outbound = from === business;
+            // No `from` and no `from_user_id`: direction unknown, so nothing is invented.
+            if (!outbound && !from && typeof message.from_user_id !== "string") { out.no_phone += 1; continue; }
+            const customer = threadPhone ?? (outbound ? digitsOf(message.to) : from);
+            const time = Number(message.timestamp) * 1000;
+            if (!customer) { out.no_phone += 1; continue; }
+            if (customer === business || !Number.isSafeInteger(time) || time < oldest || time > now + 300_000) continue;
+            const key = `${channel.id}:${message.id}`;
+            if (seen.has(key)) continue; // the repeat of a media message in the same body
+            seen.add(key);
+            const body = messageBody(message);
+            out.messages.push({
+              waba_id: channel.waba_id, phone_number_id: channel.phone_number_id, customer_phone: customer,
+              direction: outbound ? "outbound" : "inbound", message_id: message.id, message_type: message.type,
+              body, body_kind: messageBodyKind(message.type, body), occurred_at: new Date(time).toISOString(),
+            });
+          }
+        }
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Write parsed sales history through record_whatsapp_sales_history in batches of 500. Staff phones lose their text before
+ * the call. A batch gets one retry; a failed batch is counted (the route answers 503 so Meta re-sends; the writer is
+ * idempotent, so already stored rows are `duplicate`).
+ */
+export async function recordWhatsAppSalesHistory(db, messages, { internalKeys, normalizeKey } = {}) {
+  const summary = { messages: messages.length, inserted: 0, duplicate: 0, rejected: 0, failed: 0 };
+  for (let i = 0; i < messages.length; i += SALES_HISTORY_BATCH) {
+    const batch = messages.slice(i, i + SALES_HISTORY_BATCH).map((original) => {
+      const key = normalizeKey ? normalizeKey(original?.customer_phone) : null;
+      const internal = Boolean(key && internalKeys?.has(key));
+      return internal ? { ...original, body: null, body_kind: "other", internal: true } : { ...original, internal: false };
+    });
+    let done = false;
+    for (let attempt = 0; attempt < 2 && !done; attempt++) {
+      try {
+        const { data, error } = await db.rpc("record_whatsapp_sales_history", { p_events: batch });
+        if (error) throw new Error("rpc_failed");
+        done = true;
+        summary.inserted += Number(data?.inserted ?? 0);
+        summary.duplicate += Number(data?.duplicate ?? 0);
+        summary.rejected += Number(data?.rejected ?? 0);
+      } catch { /* one more try, then counted */ }
+    }
+    if (!done) summary.failed++;
+  }
+  return summary;
+}

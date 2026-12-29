@@ -1,7 +1,7 @@
 /**
  * Exact additive suffix only; never weakens the existing strict-prefix gate.
  * Provisions 20261229100000_whatsapp_sales_channels.sql (salesperson WhatsApp numbers in their own tables: the channel
- * purpose check also allows 'sales'; two tables, one view and one service-role writer are added; no existing row, policy,
+ * purpose check also allows 'sales'; two tables, one view and two service-role writers are added; no existing row, policy,
  * grant or routine changes) on a live release that already carries every earlier deferred migration, including S54
  * (20261213100000), the same way check-s54-db-batch-provisioning.mjs did for S54.
  *
@@ -19,18 +19,18 @@ export const S55_EVENTS = Object.freeze([
   Object.freeze({
     "version": "20261229100000",
     "file": "20261229100000_whatsapp_sales_channels.sql",
-    "sha256": "f5e84dcd74bc657965241882c1154914873d22f7aa9d82072977ce5e52f330e0"
+    "sha256": "b94f472892c0c55aa4880bbf24980ff7f2a94ba40b746bc39b5a677e5524cd8e"
 }),
 ]);
 export const S55_PREDICATE_NAMES = Object.freeze(["whatsapp-sales-channels"]);
 export const S55_PREDICATE_NAME = S55_PREDICATE_NAMES[0];
 // Posture: the same predicate the release manifest declares for this migration, byte for byte.
-export const S55_POSTURE_SQL = "SELECT coalesce((SELECT count(*)=2 AND bool_and(c.relrowsecurity) AND bool_and(NOT has_table_privilege('anon',c.oid,'SELECT,INSERT,UPDATE,DELETE')) AND bool_and(NOT has_table_privilege('authenticated',c.oid,'INSERT,UPDATE,DELETE')) AND bool_and(has_table_privilege('authenticated',c.oid,'SELECT')) FROM pg_catalog.pg_class c WHERE c.relnamespace='public'::regnamespace AND c.relname IN ('whatsapp_sales_conversations','whatsapp_sales_messages') AND c.relkind='r') AND (SELECT count(*)=1 AND bool_and(p.prosecdef) AND bool_and(p.proconfig @> ARRAY['search_path=pg_catalog, public, pg_temp']::text[]) AND bool_and(has_function_privilege('service_role',p.oid,'EXECUTE')) AND bool_and(NOT has_function_privilege('anon',p.oid,'EXECUTE')) AND bool_and(NOT has_function_privilege('authenticated',p.oid,'EXECUTE')) FROM pg_catalog.pg_proc p WHERE p.oid=to_regprocedure('public.record_whatsapp_sales_message(jsonb)')),false)";
+export const S55_POSTURE_SQL = "SELECT coalesce((SELECT count(*)=2 AND bool_and(c.relrowsecurity) AND bool_and(NOT has_table_privilege('anon',c.oid,'SELECT,INSERT,UPDATE,DELETE')) AND bool_and(NOT has_table_privilege('authenticated',c.oid,'INSERT,UPDATE,DELETE')) AND bool_and(has_table_privilege('authenticated',c.oid,'SELECT')) FROM pg_catalog.pg_class c WHERE c.relnamespace='public'::regnamespace AND c.relname IN ('whatsapp_sales_conversations','whatsapp_sales_messages') AND c.relkind='r') AND (SELECT count(*)=1 FROM information_schema.columns WHERE table_schema='public' AND table_name='whatsapp_sales_messages' AND column_name='backfilled' AND is_nullable='NO') AND (SELECT count(*)=2 AND bool_and(p.prosecdef) AND bool_and(p.proconfig @> ARRAY['search_path=pg_catalog, public, pg_temp']::text[]) AND bool_and(has_function_privilege('service_role',p.oid,'EXECUTE')) AND bool_and(NOT has_function_privilege('anon',p.oid,'EXECUTE')) AND bool_and(NOT has_function_privilege('authenticated',p.oid,'EXECUTE')) FROM pg_catalog.pg_proc p WHERE p.oid IN (to_regprocedure('public.record_whatsapp_sales_message(jsonb)'),to_regprocedure('public.record_whatsapp_sales_history(jsonb)'))),false)";
 const PURPOSE = (op) => `(SELECT count(*)=1 AND bool_and(pg_get_constraintdef(c.oid) ${op} '%sales%') FROM pg_catalog.pg_constraint c WHERE c.conrelid=to_regclass('public.whatsapp_pilot_channels') AND c.conname='whatsapp_pilot_channels_purpose_check')`;
-// Present: the posture plus the widened purpose check, the view and the two statement limits of the writer.
-export const S55_PRESENT_SQL = `SELECT coalesce((${S55_POSTURE_SQL}) AND ${PURPOSE("LIKE")} AND to_regclass('public.whatsapp_sales_waiting') IS NOT NULL AND (SELECT count(*)=1 AND bool_and(p.proconfig @> ARRAY['lock_timeout=5s','statement_timeout=20s']::text[]) FROM pg_catalog.pg_proc p WHERE p.oid=to_regprocedure('public.record_whatsapp_sales_message(jsonb)')),false)`;
+// Present: the posture plus the widened purpose check, the view and the two statement limits of both writers.
+export const S55_PRESENT_SQL = `SELECT coalesce((${S55_POSTURE_SQL}) AND ${PURPOSE("LIKE")} AND to_regclass('public.whatsapp_sales_waiting') IS NOT NULL AND (SELECT count(*)=1 AND bool_and(p.proconfig @> ARRAY['lock_timeout=5s','statement_timeout=20s']::text[]) FROM pg_catalog.pg_proc p WHERE p.oid=to_regprocedure('public.record_whatsapp_sales_message(jsonb)')) AND (SELECT count(*)=1 AND bool_and(p.proconfig @> ARRAY['lock_timeout=5s','statement_timeout=60s']::text[]) FROM pg_catalog.pg_proc p WHERE p.oid=to_regprocedure('public.record_whatsapp_sales_history(jsonb)')),false)`;
 // Prior: the old purpose check and none of the new objects.
-export const S55_PRIOR_SQL = `SELECT coalesce(${PURPOSE("NOT LIKE")} AND to_regclass('public.whatsapp_sales_conversations') IS NULL AND to_regclass('public.whatsapp_sales_messages') IS NULL AND to_regclass('public.whatsapp_sales_waiting') IS NULL AND to_regprocedure('public.record_whatsapp_sales_message(jsonb)') IS NULL,false)`;
+export const S55_PRIOR_SQL = `SELECT coalesce(${PURPOSE("NOT LIKE")} AND to_regclass('public.whatsapp_sales_conversations') IS NULL AND to_regclass('public.whatsapp_sales_messages') IS NULL AND to_regclass('public.whatsapp_sales_waiting') IS NULL AND to_regprocedure('public.record_whatsapp_sales_message(jsonb)') IS NULL AND to_regprocedure('public.record_whatsapp_sales_history(jsonb)') IS NULL,false)`;
 export const S55_POSTURE = Object.freeze([S55_POSTURE_SQL]);
 export const S55_PRESENT = Object.freeze([S55_PRESENT_SQL]);
 export const S55_PRIOR = Object.freeze([S55_PRIOR_SQL]);

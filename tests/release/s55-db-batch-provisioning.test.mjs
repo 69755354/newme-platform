@@ -65,9 +65,10 @@ test('the S55 provisioning gate pins exactly one reviewed migration and its post
   }
   // present: stricter than the posture; prior: the old check and none of the new objects
   assert.match(S55_PRESENT[0],/lock_timeout=5s','statement_timeout=20s/);
+  assert.match(S55_PRESENT[0],/lock_timeout=5s','statement_timeout=60s/);
   assert.match(S55_PRESENT[0],/whatsapp_sales_waiting'\) IS NOT NULL/);
   assert.match(S55_PRIOR[0],/NOT LIKE '%sales%'/);
-  assert.equal(S55_PRIOR[0].match(/IS NULL/g).length,4);
+  assert.equal(S55_PRIOR[0].match(/IS NULL/g).length,5);
   for(const text of [...S55_POSTURE,...S55_PRESENT,...S55_PRIOR]){readOnly(text);assert.match(text,/^SELECT coalesce\(/);}
 });
 
@@ -76,7 +77,7 @@ test('the objects the gate reads are in the reviewed migration',()=>{
   if(!text)return;
   for(const needle of ["check (purpose in ('intake', 'follow_up', 'sales'))",'create or replace function public.record_whatsapp_sales_message(p_event jsonb)',
     'create or replace view public.whatsapp_sales_waiting',"set lock_timeout = '5s'","set statement_timeout = '20s'",
-    'grant execute on function public.record_whatsapp_sales_message(jsonb) to service_role;'])
+    'grant execute on function public.record_whatsapp_sales_message(jsonb) to service_role;','grant execute on function public.record_whatsapp_sales_history(jsonb) to service_role;'])
     assert.ok(text.includes(needle),needle);
 });
 

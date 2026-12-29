@@ -2,7 +2,7 @@
 
 Applies one reviewed file, `20261229100000_whatsapp_sales_channels.sql`, to a production database that already carries every
 earlier deferred migration, including S54 (`20261213100000`). The file is additive: the channel purpose check also allows
-`sales`; two tables, one view and one service-role writer are added.
+`sales`; two tables, one view and two service-role writers are added.
 
 ## Gate (`scripts/check-s55-db-batch-provisioning.mjs`)
 

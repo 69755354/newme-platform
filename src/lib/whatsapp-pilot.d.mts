@@ -1,7 +1,7 @@
 export const MAX_WEBHOOK_BYTES: number;
 export const WHATSAPP_EVENT_MAX_AGE_MS: number;
 export interface PilotChannel {
-  id: string; label: string; purpose: "intake" | "follow_up";
+  id: string; label: string; purpose: "intake" | "follow_up" | "sales";
   phone_number_id: string; waba_id: string; business_phone: string;
   enabled: boolean; accept_since: string;
 }

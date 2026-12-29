@@ -6,7 +6,7 @@ import { extractWhatsAppAdEvents } from "@/lib/whatsapp-ctwa.mjs";
 import { extractWhatsAppHistory, hasHistorySyncFields, historySyncEnabled, recordWhatsAppHistory, MAX_HISTORY_WEBHOOK_BYTES } from "@/lib/whatsapp-history.mjs";
 import { logger } from "@/lib/logger";
 import { markIntakeDegraded } from "@/lib/intake-degraded.mjs";
-import { adLeadsEnabled, organicLeadsEnabled, recordWhatsAppAdEvents } from "@/lib/whatsapp-ctwa-ingest.mjs";
+import { adLeadsEnabled, extractWhatsAppSalesEvents, extractWhatsAppSalesHistory, organicLeadsEnabled, partitionChannelsByPurpose, recordSalesEventsForRoute, recordSalesHistoryForRoute, recordWhatsAppAdEvents, salesChannelsEnabled } from "@/lib/whatsapp-ctwa-ingest.mjs";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -60,8 +60,14 @@ export async function POST(request: Request) {
   try {
     const { data: channels, error } = await supabaseAdmin.from("whatsapp_pilot_channels").select("*").eq("enabled", true);
     if (error) return reply({ error: "channel_lookup_failed" }, 503);
+    // Channels are split by purpose first. Salesperson numbers ('sales') never reach the intake parsers below; a purpose that
+    // is neither intake nor sales is written nowhere. Intake and follow_up rows pass through exactly as before.
+    const split = partitionChannelsByPurpose(channels ?? []);
+    const intakeChannels = split.intake as PilotChannel[];
+    if (split.rejected) logger.error({ operation: "whatsapp_webhook", code: "channel_purpose_unknown" }, "enabled whatsapp channel with an unknown purpose is ignored");
+    if (split.missing) logger.warn({ operation: "whatsapp_webhook", code: "channel_purpose_missing" }, "whatsapp channel row without a purpose handled as intake");
     let events;
-    try { events = extractWhatsAppEvents(payload, (channels ?? []) as PilotChannel[], salt); }
+    try { events = extractWhatsAppEvents(payload, intakeChannels, salt); }
     catch { return reply({ error: "invalid_payload" }, 400); }
     // Parsing a bounded batch may cross the age boundary. Recheck just before
     // dispatch. Database admission independently enforces expiry, maintenance
@@ -96,7 +102,7 @@ export async function POST(request: Request) {
     let adFailed = false;
     if (adLeadsEnabled()) {
       try {
-        const adEvents = extractWhatsAppAdEvents(payload, (channels ?? []) as PilotChannel[], writeTime)
+        const adEvents = extractWhatsAppAdEvents(payload, intakeChannels, writeTime)
           .filter(event => isWhatsAppEventFresh(Date.parse(event.occurred_at), writeTime))
           .map(event => (pilotFailed ? { ...event, body: null, media_id: undefined, media_body: undefined } : event));
         if (adEvents.length) {
@@ -109,18 +115,50 @@ export async function POST(request: Request) {
     }
     if (adFailed) return reply({ error: "ad_event_write_failed" }, 503);
     if (pilotFailed) return reply({ error: "event_write_failed" }, 503);
+    // Salesperson numbers: own tables, existing lead linked by phone, nothing else (no lead, no dispatch notice, no Meta event,
+    // no reply, no follow-up monitor). Runs after the intake path has succeeded, so an intake failure still answers 503 first
+    // and the retry carries both. A failure here answers 503 at the end, also in a mixed delivery: Meta re-sends the
+    // whole body and every writer, intake included, is idempotent. Answering 200 would lose the sales message for good.
+    let salesEventFailed = false;
+    if (split.sales.length && salesChannelsEnabled()) {
+      try {
+        const salesEvents = extractWhatsAppSalesEvents(payload, split.sales as PilotChannel[], writeTime)
+          .filter(event => isWhatsAppEventFresh(Date.parse(event.occurred_at), writeTime));
+        if (salesEvents.length) salesEventFailed = (await recordSalesEventsForRoute(supabaseAdmin, salesEvents)).failed > 0;
+      } catch { salesEventFailed = true; }
+      if (salesEventFailed) logger.error({ operation: "whatsapp_webhook", code: "sales_event_write_failed" }, "salesperson whatsapp message not stored");
+    }
+    // History of salesperson numbers goes ONLY to the sales history writer (never to the intake history writer) and its
+    // phone contacts are not stored at all. A failed batch always answers 503 (after the intake history below has run)
+    // so Meta re-sends: history can be requested only once per number. The writer is idempotent. Logs: codes and counts only.
+    let salesHistoryFailed = false;
+    if (split.sales.length && salesChannelsEnabled() && historySyncEnabled() && hasHistorySyncFields(payload)) {
+      try {
+        const parsed = extractWhatsAppSalesHistory(payload, split.sales, writeTime);
+        if (parsed.declined) logger.warn({ operation: "whatsapp_webhook", code: "sales_history_declined", count: parsed.declined }, "salesperson number history sharing declined");
+        if (parsed.no_phone) logger.warn({ operation: "whatsapp_webhook", code: "sales_history_no_phone", count: parsed.no_phone }, "salesperson history messages without a phone number skipped");
+        if (parsed.messages.length) {
+          const summary = await recordSalesHistoryForRoute(supabaseAdmin, parsed.messages);
+          if (summary.rejected) logger.warn({ operation: "whatsapp_webhook", code: "sales_history_rejected", count: summary.rejected }, "salesperson history entries rejected");
+          salesHistoryFailed = summary.failed > 0;
+        }
+      } catch { salesHistoryFailed = true; }
+      if (salesHistoryFailed) logger.error({ operation: "whatsapp_webhook", code: "sales_history_write_failed" }, "salesperson whatsapp history not stored");
+    }
     // One-time coexistence sync (S25): chat history and phone contacts are stored as backfilled rows only.
     // They never reach the lead writer, the follow-up monitor or Meta. A failed write answers 503 so Meta
     // retries the delivery; rows already stored are skipped by the database.
     if (historySyncEnabled() && hasHistorySyncFields(payload)) {
       try {
-        const parsed = extractWhatsAppHistory(payload, (channels ?? []) as PilotChannel[], writeTime);
+        const parsed = extractWhatsAppHistory(payload, intakeChannels, writeTime);
         if (parsed.messages.length || parsed.contacts.length) {
           const summary = await recordWhatsAppHistory(supabaseAdmin, parsed);
           if (summary.failed > 0) return reply({ error: "history_write_failed" }, 503);
         }
       } catch { return reply({ error: "history_write_failed" }, 503); }
     }
+    if (salesHistoryFailed) return reply({ error: "sales_history_write_failed" }, 503);
+    if (salesEventFailed) return reply({ error: "sales_event_write_failed" }, 503);
     return reply({ received: true });
   } catch {
     // Do not log raw bodies, customer identifiers, secrets or database errors.

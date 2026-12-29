@@ -361,7 +361,9 @@ test("code: only the sales module and the webhook route know the sales tables; t
     if (name.isDirectory()) walk(rel); else if (/\.(ts|tsx|mjs|js)$/.test(name.name) && /whatsapp_sales_(conversations|messages|waiting)/.test(read(rel))) offenders.push(rel);
   } };
   walk("src"); walk("scripts");
-  assert.deepEqual(offenders.filter((f) => !f.endsWith("src/types/database.ts")), []);
+  // The release gate of this migration only checks that the objects exist (read only, never their rows).
+  const allowed = ["src/types/database.ts", "scripts/check-s55-db-batch-provisioning.mjs"];
+  assert.deepEqual(offenders.filter((f) => !allowed.includes(f)), []);
   const route = read("src/app/api/whatsapp/webhook/route.ts");
   assert.equal(/\(channels \?\? \[\]\) as PilotChannel\[\]/.test(route), false, "no parser is handed the unsplit list");
   assert.match(route, /extractWhatsAppEvents\(payload, intakeChannels, salt\)/);

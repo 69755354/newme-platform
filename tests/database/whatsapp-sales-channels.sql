@@ -18,6 +18,9 @@ begin execute p_sql; return 'ok'; exception when others then return sqlstate; en
 -- the file can be applied a second time without error
 \ir ../../supabase/migrations/20261229100000_whatsapp_sales_channels.sql
 \ir ../../supabase/migrations/20261229100000_whatsapp_sales_channels.sql
+-- S56: internal phones keep their text (replaces both writers in place; applying it twice changes nothing)
+\ir ../../supabase/migrations/20261229200000_whatsapp_sales_internal_text.sql
+\ir ../../supabase/migrations/20261229200000_whatsapp_sales_internal_text.sql
 
 -- fixtures: one intake channel, two sales channels (owners eeee and cccc), one disabled sales channel
 insert into public.whatsapp_pilot_channels (id, label, purpose, owner_profile_id, waba_id, phone_number_id, business_phone, enabled, accept_since) values
@@ -97,14 +100,14 @@ insert into public.leads (id, source, customer_name, phone, created_at) values (
 select public.record_whatsapp_sales_message(pg_temp.a('u3', 'inbound', '2026-12-29T09:30:00Z', p_cust => '971500000055', p_body => 'again'));
 select pg_temp.expect((select lead_id = '5a100000-0000-4000-8000-000000000009' from public.whatsapp_sales_conversations where customer_key = '971500000055'), 'later-lead-linked-by-phone');
 
--- 6. staff phones: no text stored, never linked, never in the waiting view
+-- 6. staff phones: text kept (company records), conversation flagged, never linked, never in the waiting view
 select public.record_whatsapp_sales_message(pg_temp.a('s1', 'inbound', '2026-12-29T09:40:00Z', p_cust => '971500000099', p_body => 'staff private words')) as r6 \gset
 select pg_temp.expect((:'r6'::jsonb->>'internal')::boolean, 'profile-phone-is-internal-even-without-the-flag');
 select public.record_whatsapp_sales_message(pg_temp.a('s2', 'inbound', '2026-12-29T09:41:00Z', p_cust => '971500000088', p_body => 'listed private words', p_internal => true));
-select pg_temp.expect((select count(*) = 2 and bool_and(body is null) and bool_and(body_kind = 'other') from public.whatsapp_sales_messages where message_id in ('s1', 's2')), 'internal-messages-have-no-text');
+select pg_temp.expect((select count(*) = 2 and bool_and(body_kind = 'text') and bool_or(body = 'staff private words') and bool_or(body = 'listed private words') from public.whatsapp_sales_messages where message_id in ('s1', 's2')), 'internal-messages-keep-their-text');
 select pg_temp.expect((select count(*) = 2 and bool_and(is_internal) and bool_and(lead_id is null) from public.whatsapp_sales_conversations where customer_key in ('971500000099', '971500000088')), 'internal-conversations-flagged-and-unlinked');
 select pg_temp.expect((select count(*) = 0 from public.whatsapp_sales_waiting where customer_key in ('971500000099', '971500000088')), 'internal-never-waiting');
-select pg_temp.expect(not exists (select 1 from public.whatsapp_sales_messages where body like '%private words%'), 'no-staff-text-anywhere');
+select pg_temp.expect(not exists (select 1 from public.whatsapp_sales_messages m join public.whatsapp_sales_conversations c on c.id = m.conversation_id where m.body like '%private words%' and not c.is_internal), 'staff-text-only-in-internal-conversations');
 
 -- 7. media keeps a marker only; a text body is capped
 select public.record_whatsapp_sales_message(pg_temp.a('img1', 'inbound', '2026-12-29T09:50:00Z', p_body => 'SECRET CAPTION', p_kind => 'media'));
@@ -163,13 +166,13 @@ select pg_temp.expect((:'hr4'::jsonb->>'inserted')::int = 0 and (:'hr4'::jsonb->
   and (select count(*) = 1 and bool_and(body = 'live words' and not backfilled) from public.whatsapp_sales_messages where message_id = 'lv1'), 'history-after-live-changes-nothing');
 -- the last inbound is now live: the view says so
 select pg_temp.expect((select count(*) = 1 and bool_and(not last_inbound_from_history) from public.whatsapp_sales_waiting where customer_key = '971500000201'), 'waiting-view-live-inbound-not-history');
--- staff phones in history: no text, not linked, flagged
+-- staff phones in history: text kept, not linked, flagged
 select public.record_whatsapp_sales_history(jsonb_build_array(
   pg_temp.h('hs1', 'inbound', '2026-06-01T09:00:00Z', p_cust => '971500000099', p_body => 'staff history words'),
   pg_temp.h('hs2', 'inbound', '2026-06-01T09:01:00Z', p_cust => '971500000088', p_body => 'listed staff words', p_internal => true))) as hr5 \gset
-select pg_temp.expect((:'hr5'::jsonb->>'inserted')::int = 2 and (select count(*) = 2 and bool_and(body is null) and bool_and(body_kind = 'other') from public.whatsapp_sales_messages where message_id in ('hs1', 'hs2'))
-  and (select bool_and(is_internal) and bool_and(lead_id is null) from public.whatsapp_sales_conversations where customer_key in ('971500000099', '971500000088')), 'history-staff-no-text-no-link');
-select pg_temp.expect(not exists (select 1 from public.whatsapp_sales_messages where body like '%staff history words%' or body like '%listed staff words%'), 'no-staff-history-text-anywhere');
+select pg_temp.expect((:'hr5'::jsonb->>'inserted')::int = 2 and (select count(*) = 2 and bool_and(body_kind = 'text') and bool_or(body = 'staff history words') from public.whatsapp_sales_messages where message_id in ('hs1', 'hs2'))
+  and (select bool_and(is_internal) and bool_and(lead_id is null) from public.whatsapp_sales_conversations where customer_key in ('971500000099', '971500000088')), 'history-staff-text-kept-no-link');
+select pg_temp.expect((select count(*) = 0 from public.whatsapp_sales_waiting where customer_key in ('971500000099', '971500000088')), 'internal-history-never-waiting');
 -- unknown number: stored, never a lead; archived lead not linked
 select public.record_whatsapp_sales_history(jsonb_build_array(pg_temp.h('hu1', 'inbound', '2026-06-01T10:00:00Z', p_cust => '971500000301'), pg_temp.h('hu2', 'inbound', '2026-06-01T10:01:00Z', p_cust => '971500000003')));
 select pg_temp.expect((select count(*) = 2 and bool_and(lead_id is null) from public.whatsapp_sales_conversations where customer_key in ('971500000301', '971500000003') and channel_id = '5a000000-0000-4000-8000-000000000002'), 'history-unknown-or-archived-not-linked');
@@ -187,6 +190,41 @@ select public.record_whatsapp_sales_history(jsonb_build_array(pg_temp.h('hb1', '
 select pg_temp.expect((select count(distinct id) = 2 from public.whatsapp_sales_conversations where customer_key = '971500000201'), 'history-separate-conversation-per-channel');
 -- the writers' text: lock order and the one-recompute shape are part of the definition
 select pg_temp.expect((select p.prosrc like '%hashtextextended%' and p.prosrc like '%order by 1%' and p.prosrc like '%any(v_conv_ids)%' from pg_proc p where p.oid = to_regprocedure('public.record_whatsapp_sales_history(jsonb)')), 'history-writer-locks-in-fixed-order-and-recomputes-per-conversation');
+
+-- 8c. refill: a message stored WITHOUT text because it was internal (stored before S56) gets its text on a repeat, and only then
+select id as int_conv from public.whatsapp_sales_conversations where customer_key = '971500000099' and channel_id = '5a000000-0000-4000-8000-000000000002' \gset
+select id as ext_conv from public.whatsapp_sales_conversations where customer_key = '971500000201' and channel_id = '5a000000-0000-4000-8000-000000000002' \gset
+insert into public.whatsapp_sales_messages (conversation_id, channel_id, owner_profile_id, message_id, direction, source, message_type, body, body_kind, occurred_at, backfilled) values
+  (:'int_conv', '5a000000-0000-4000-8000-000000000002', 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee', 'old-int1', 'inbound',  'messages',           'text',  null,        'other', '2026-05-01T08:00:00Z', true),
+  (:'int_conv', '5a000000-0000-4000-8000-000000000002', 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee', 'old-int2', 'outbound', 'smb_message_echoes', 'text',  null,        'other', '2026-05-01T08:01:00Z', false),
+  (:'int_conv', '5a000000-0000-4000-8000-000000000002', 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee', 'old-int3', 'inbound',  'messages',           'text',  'kept text', 'text',  '2026-05-01T08:02:00Z', true),
+  (:'int_conv', '5a000000-0000-4000-8000-000000000002', 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee', 'old-int4', 'inbound',  'messages',           'image', null,        'media', '2026-05-01T08:03:00Z', true),
+  (:'ext_conv', '5a000000-0000-4000-8000-000000000002', 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee', 'old-ext1', 'inbound',  'messages',           'text',  null,        'other', '2026-05-01T08:04:00Z', true);
+-- history refills the text-less internal row; direction and time given in the repeat are ignored
+select public.record_whatsapp_sales_history(jsonb_build_array(
+  pg_temp.h('old-int1', 'outbound', '2026-07-07T07:07:07Z', p_cust => '971500000099', p_body => 'refilled by history'),
+  pg_temp.h('old-int3', 'inbound', '2026-05-01T08:02:00Z', p_cust => '971500000099', p_body => 'attempted overwrite'),
+  pg_temp.h('old-int4', 'inbound', '2026-05-01T08:03:00Z', p_cust => '971500000099', p_body => 'caption must not land'),
+  pg_temp.h('old-ext1', 'inbound', '2026-05-01T08:04:00Z', p_cust => '971500000201', p_body => 'not an internal conversation'))) as rf1 \gset
+select pg_temp.expect((:'rf1'::jsonb->>'inserted')::int = 0 and (:'rf1'::jsonb->>'refilled')::int = 1 and (:'rf1'::jsonb->>'duplicate')::int = 3, 'refill-counts');
+select pg_temp.expect((select body = 'refilled by history' and body_kind = 'text' and direction = 'inbound' and source = 'messages' and occurred_at = '2026-05-01T08:00:00Z' and backfilled
+  from public.whatsapp_sales_messages where message_id = 'old-int1'), 'refill-fills-text-only-direction-and-time-unchanged');
+select pg_temp.expect((select body = 'kept text' from public.whatsapp_sales_messages where message_id = 'old-int3'), 'existing-text-never-overwritten');
+select pg_temp.expect((select body is null and body_kind = 'media' from public.whatsapp_sales_messages where message_id = 'old-int4'), 'media-row-not-refilled');
+select pg_temp.expect((select body is null and body_kind = 'other' from public.whatsapp_sales_messages where message_id = 'old-ext1'), 'non-internal-conversation-never-refilled');
+-- a second history repeat with other text changes nothing
+select public.record_whatsapp_sales_history(jsonb_build_array(pg_temp.h('old-int1', 'inbound', '2026-05-01T08:00:00Z', p_cust => '971500000099', p_body => 'second text'))) as rf2 \gset
+select pg_temp.expect((:'rf2'::jsonb->>'refilled')::int = 0 and (:'rf2'::jsonb->>'duplicate')::int = 1 and (select body = 'refilled by history' from public.whatsapp_sales_messages where message_id = 'old-int1'), 'refill-happens-once');
+-- the live writer refills on a repeat too, and marks the row live
+select public.record_whatsapp_sales_message(pg_temp.a('old-int2', 'inbound', '2026-08-08T08:08:08Z', p_cust => '971500000099', p_body => 'refilled by live repeat')) as rl1 \gset
+select pg_temp.expect((select body = 'refilled by live repeat' and body_kind = 'text' and direction = 'outbound' and occurred_at = '2026-05-01T08:01:00Z' and not backfilled from public.whatsapp_sales_messages where message_id = 'old-int2'), 'live-repeat-refills-and-keeps-direction-and-time');
+select public.record_whatsapp_sales_message(pg_temp.a('old-int2', 'inbound', '2026-08-08T08:08:08Z', p_cust => '971500000099', p_body => 'live overwrite attempt')) as rl2 \gset
+select pg_temp.expect((:'rl2'::jsonb->>'duplicate')::boolean and (select body = 'refilled by live repeat' from public.whatsapp_sales_messages where message_id = 'old-int2'), 'live-repeat-never-overwrites-text');
+select public.record_whatsapp_sales_message(pg_temp.a('old-ext1', 'inbound', '2026-05-01T08:04:00Z', p_cust => '971500000201', p_body => 'not internal')) as rl3 \gset
+select pg_temp.expect((select body is null and body_kind = 'other' from public.whatsapp_sales_messages where message_id = 'old-ext1'), 'live-repeat-never-refills-a-non-internal-conversation');
+-- refills create no lead link and nothing in the waiting view
+select pg_temp.expect((select lead_id is null and is_internal from public.whatsapp_sales_conversations where id = :'int_conv'), 'refill-keeps-flag-and-no-lead');
+select pg_temp.expect((select count(*) = 0 from public.whatsapp_sales_waiting where customer_key = '971500000099'), 'internal-still-never-waiting-after-refill');
 
 -- 9. the intake side is untouched: no lead, no intake conversation or message, no Meta event, no pilot event, no notification
 select pg_temp.expect((select count(*) = :leads_before + 2 from public.leads), 'no-lead-created-by-the-writers');  -- +2 are the fixtures inserted in steps 5 and 8b

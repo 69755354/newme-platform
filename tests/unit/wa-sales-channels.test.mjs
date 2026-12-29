@@ -81,7 +81,7 @@ test("sales parser: the intake channel's messages are not read, disabled or mism
   assert.deepEqual(extractWhatsAppSalesEvents(unsupported, [sales], nowMs), []);
 });
 
-test("sales writer: staff phones lose their text, one retry, failures are counted not thrown, rejected and duplicate are results", async () => {
+test("sales writer: staff phones keep their text and are flagged internal, one retry, failures are counted not thrown, rejected and duplicate are results", async () => {
   const calls = [];
   const db = { rpc: async (name, args) => { calls.push([name, args.p_event]); return { data: { duplicate: calls.length === 3, rejected: false, linked: true, internal: Boolean(args.p_event.internal) }, error: null }; } };
   const events = [
@@ -92,9 +92,9 @@ test("sales writer: staff phones lose their text, one retry, failures are counte
   const summary = await recordWhatsAppSalesEvents(db, events, { internalKeys: new Set(["971500000009"]), normalizeKey: (v) => String(v) });
   assert.deepEqual(summary, { recorded: 3, duplicate: 1, linked: 3, internal: 1, rejected: 0, failed: 0 });
   assert.deepEqual(calls.map(([name]) => name), ["record_whatsapp_sales_message", "record_whatsapp_sales_message", "record_whatsapp_sales_message"]);
-  assert.equal(calls[1][1].body, null);
+  assert.equal(calls[1][1].body, "staff private words");
+  assert.equal(calls[1][1].body_kind, "text");
   assert.equal(calls[1][1].internal, true);
-  assert.equal(JSON.stringify(calls[1][1]).includes("staff private words"), false);
   assert.equal(calls[0][1].body, "customer words");
   let attempts = 0;
   const flaky = { rpc: async () => (++attempts === 1 ? { data: null, error: { code: "x" } } : { data: { duplicate: false, linked: false }, error: null }) };
@@ -286,7 +286,7 @@ test("a disabled sales channel stores nothing, and the switch off stores nothing
   assert.equal(switched.calls.salesRpc.length + switched.calls.intakeRpc.length + switched.calls.pilotUpserts.length, 0);
 });
 
-test("staff number chatting on a sales number: no message text is sent to the writer (profile phone and server list)", async () => {
+test("staff number chatting on a sales number: the text is sent to the writer with the internal flag (profile phone and server list)", async () => {
   const staffPhone = "971500000077";
   const listed = "971500000088";
   const { admin, calls } = makeAdmin({ channels: [sales], profilePhones: ["+971 50 000 0077"] });
@@ -295,11 +295,10 @@ test("staff number chatting on a sales number: no message text is sent to the wr
     echoChange(sales, [outMsg(sales, "wamid.st3", "reply to staff words", staffPhone)])]));
   assert.equal((await post(admin, payload, { NEWME_WA_INTERNAL_NUMBERS: `+${listed}` })).status, 200);
   const byId = Object.fromEntries(calls.salesRpc.map((e) => [e.message_id, e]));
-  for (const id of ["wamid.st1", "wamid.st2", "wamid.st3"]) { assert.equal(byId[id].body, null, id); assert.equal(byId[id].internal, true, id); }
+  assert.deepEqual(["wamid.st1", "wamid.st2", "wamid.st3"].map((id) => [byId[id].body, byId[id].body_kind, byId[id].internal]),
+    [["private staff words", "text", true], ["listed words", "text", true], ["reply to staff words", "text", true]]);
   assert.equal(byId["wamid.c1"].body, "customer words");
   assert.equal(byId["wamid.c1"].internal, false);
-  assert.equal(JSON.stringify(calls.salesRpc).includes("private staff words"), false);
-  assert.equal(JSON.stringify(calls.salesRpc).includes("reply to staff words"), false);
 });
 
 test("history sync for a sales number never reaches the intake history writer or the pilot table (only the sales history writer)", async () => {
@@ -438,14 +437,14 @@ test("intake history parsing is unchanged by the sales parser (same results as t
   assert.equal(JSON.stringify(parsed).includes("from_user_id"), false);
 });
 
-test("sales history writer: batches of 500, staff phones lose their text, a failed batch is retried once then counted", async () => {
+test("sales history writer: batches of 500, staff phones keep their text and are flagged, a failed batch is retried once then counted", async () => {
   const calls = [];
   const db = { rpc: async (name, args) => { calls.push(args.p_events); return { data: { inserted: args.p_events.length, duplicate: 0, rejected: 0 }, error: null }; } };
   const messages = Array.from({ length: 1201 }, (_, i) => ({ waba_id: sales.waba_id, phone_number_id: sales.phone_number_id, customer_phone: i === 0 ? "971500000009" : CUSTOMER, direction: "inbound", message_id: `m${i}`, message_type: "text", body: "words", body_kind: "text", occurred_at: iso0 }));
   const summary = await recordWhatsAppSalesHistory(db, messages, { internalKeys: new Set(["971500000009"]), normalizeKey: String });
   assert.deepEqual(calls.map((b) => b.length), [500, 500, 201]);
   assert.deepEqual(summary, { messages: 1201, inserted: 1201, duplicate: 0, rejected: 0, failed: 0 });
-  assert.deepEqual([calls[0][0].body, calls[0][0].internal, calls[0][1].body, calls[0][1].internal], [null, true, "words", false]);
+  assert.deepEqual([calls[0][0].body, calls[0][0].internal, calls[0][1].body, calls[0][1].internal], ["words", true, "words", false]);
   let tries = 0;
   const flaky = { rpc: async () => (++tries === 1 ? { data: null, error: { code: "x" } } : { data: { inserted: 1 }, error: null }) };
   assert.equal((await recordWhatsAppSalesHistory(flaky, messages.slice(0, 1), {})).failed, 0);
@@ -521,7 +520,7 @@ test("route: both switches are respected (history sync off, sales channels off) 
   }
 });
 
-test("route: staff phones in history lose their text; declined sharing and missing phones are logged by code and count only", async () => {
+test("route: staff phones in history keep their text and are flagged; declined sharing and missing phones are logged by code and count only", async () => {
   logs.length = 0;
   const payload = histBody(sales, [
     chunk([{ id: "971500000088", messages: [hmsg("st1", { from: "971500000088" })] }, { id: CUSTOMER, messages: [hmsg("c1")] }, { messages: [hmsg("np1", { from: undefined })] }]),
@@ -530,8 +529,7 @@ test("route: staff phones in history lose their text; declined sharing and missi
   const { admin, calls } = makeAdmin({ channels: [sales] });
   assert.equal((await post(admin, payload, { NEWME_WA_INTERNAL_NUMBERS: "+971500000088" })).status, 200);
   const sent = Object.fromEntries(calls.salesHistory.flat().map((e) => [e.message_id, e]));
-  assert.deepEqual([sent.st1.body, sent.st1.internal, sent.c1.body === null, sent.c1.internal], [null, true, false, false]);
-  assert.equal(JSON.stringify(calls.salesHistory).includes("history line st1"), false);
+  assert.deepEqual([sent.st1.body, sent.st1.internal, sent.c1.body === null, sent.c1.internal], ["history line st1", true, false, false]);
   assert.ok(logs.some(([level, code, count]) => level === "warn" && code === "sales_history_declined" && count === 1));
   assert.ok(logs.some(([level, code, count]) => level === "warn" && code === "sales_history_no_phone" && count === 1));
   const text = JSON.stringify(logs);
@@ -569,4 +567,31 @@ test("migration: the history writer is definer, service-role only, session-asser
   assert.match(migration, /backfilled boolean not null default false/);
   assert.match(migration, /on conflict \(channel_id, message_id\) do update set backfilled = false where public\.whatsapp_sales_messages\.backfilled/);
   assert.match(migration, /as last_inbound_from_history/);
+});
+
+const internalMigration = read("supabase/migrations/20261229200000_whatsapp_sales_internal_text.sql");
+test("S56 migration: both writers replaced in place with the same posture, internal text kept, refill rule exact, no table or policy change", () => {
+  const sql = code(internalMigration);
+  for (const name of ["record_whatsapp_sales_message", "record_whatsapp_sales_history"]) {
+    assert.match(sql, new RegExp(`create or replace function public\\.${name}\\(`));
+    assert.match(sql, new RegExp(`revoke all on function public\\.${name}\\(jsonb\\) from public, anon, authenticated;`));
+    assert.match(sql, new RegExp(`grant execute on function public\\.${name}\\(jsonb\\) to service_role;`));
+  }
+  assert.equal((sql.match(/security definer/g) ?? []).length, 2);
+  assert.equal((sql.match(/set search_path = pg_catalog, public, pg_temp/g) ?? []).length, 2);
+  assert.match(sql, /set lock_timeout = '5s'\s+set statement_timeout = '20s'/);
+  assert.match(sql, /set lock_timeout = '5s'\s+set statement_timeout = '60s'/);
+  assert.equal((internalMigration.match(/S56 internal text kept v1/g) ?? []).length, 2);
+  assert.equal(/\b(create|alter|drop) (table|policy|view|trigger|index)\b|\bgrant (select|insert|update|delete)\b/i.test(sql), false);
+  // the old rule is gone: no code path nulls the text because of the internal flag
+  assert.equal(/v_internal or p_event->>'body_kind'|when v_internal then 'other'|case when c\.is_internal then null|v_internal or v_kind <> 'text'/.test(sql), false);
+  // the refill rule, in both writers
+  assert.equal((sql.match(/body is null and public\.whatsapp_sales_messages\.body_kind = 'other' and excluded\.body is not null/g) ?? []).length >= 2, true);
+  assert.match(sql, /\(v_internal or v_conv\.is_internal\)/);
+  assert.match(sql, /select cc\.is_internal from public\.whatsapp_sales_conversations cc where cc\.id = public\.whatsapp_sales_messages\.conversation_id/);
+  assert.equal(/occurred_at\s*=\s*excluded|direction\s*=\s*excluded/.test(sql), false, "occurred_at and direction are never refilled");
+  // still never linked and never waiting
+  assert.match(sql, /if not \(v_internal or v_conv\.is_internal\) then/);
+  assert.match(sql, /where c\.id = any\(v_conv_ids\) and not c\.is_internal/);
+  for (const forbidden of ["whatsapp_message_events", "whatsapp_conversations", "whatsapp_capi_events", "insert into public.leads", "update public.leads", "notifications"]) assert.equal(sql.toLowerCase().includes(forbidden), false, forbidden);
 });

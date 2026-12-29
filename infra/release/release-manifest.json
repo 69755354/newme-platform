@@ -336,6 +336,12 @@
       "version": "20261229100000",
       "file": "20261229100000_whatsapp_sales_channels.sql",
       "sha256": "b94f472892c0c55aa4880bbf24980ff7f2a94ba40b746bc39b5a677e5524cd8e"
+    },
+    {
+      "$comment": "S56 (salesperson WhatsApp numbers, internal phones keep their text): public.record_whatsapp_sales_message(jsonb) and public.record_whatsapp_sales_history(jsonb) replaced in place (same signatures, security mode, pinned search_path, statement limits and grants): the text and kind of an internal phone are stored like any other message while the conversation stays flagged internal, unlinked and out of the waiting view; a message stored without text because it was internal is refilled by a later history or live repeat (only when the stored body is null, kind other and the conversation internal; existing text, occurred_at and direction never change). One column comment. No table, column, policy, grant or data changes.",
+      "version": "20261229200000",
+      "file": "20261229200000_whatsapp_sales_internal_text.sql",
+      "sha256": "c7b780d1a0cf9bfd3f200042a2aeee492ea6d7dfae89aa7b0ed0cf300e5a0b30"
     }
   ],
   "companions": [
@@ -756,6 +762,11 @@
           "name": "whatsapp-sales-channels",
           "expect": true,
           "sql": "SELECT coalesce((SELECT count(*)=2 AND bool_and(c.relrowsecurity) AND bool_and(NOT has_table_privilege('anon',c.oid,'SELECT,INSERT,UPDATE,DELETE')) AND bool_and(NOT has_table_privilege('authenticated',c.oid,'INSERT,UPDATE,DELETE')) AND bool_and(has_table_privilege('authenticated',c.oid,'SELECT')) FROM pg_catalog.pg_class c WHERE c.relnamespace='public'::regnamespace AND c.relname IN ('whatsapp_sales_conversations','whatsapp_sales_messages') AND c.relkind='r') AND (SELECT count(*)=1 FROM information_schema.columns WHERE table_schema='public' AND table_name='whatsapp_sales_messages' AND column_name='backfilled' AND is_nullable='NO') AND (SELECT count(*)=2 AND bool_and(p.prosecdef) AND bool_and(p.proconfig @> ARRAY['search_path=pg_catalog, public, pg_temp']::text[]) AND bool_and(has_function_privilege('service_role',p.oid,'EXECUTE')) AND bool_and(NOT has_function_privilege('anon',p.oid,'EXECUTE')) AND bool_and(NOT has_function_privilege('authenticated',p.oid,'EXECUTE')) FROM pg_catalog.pg_proc p WHERE p.oid IN (to_regprocedure('public.record_whatsapp_sales_message(jsonb)'),to_regprocedure('public.record_whatsapp_sales_history(jsonb)'))),false)"
+        },
+        {
+          "name": "whatsapp-sales-internal-text",
+          "expect": true,
+          "sql": "SELECT coalesce((SELECT count(*)=2 AND bool_and(p.prosecdef) AND bool_and(p.proconfig @> ARRAY['search_path=pg_catalog, public, pg_temp']::text[]) AND bool_and(p.prosrc LIKE '%S56 internal text kept v1%') AND bool_and(has_function_privilege('service_role',p.oid,'EXECUTE')) AND bool_and(NOT has_function_privilege('anon',p.oid,'EXECUTE')) AND bool_and(NOT has_function_privilege('authenticated',p.oid,'EXECUTE')) FROM pg_catalog.pg_proc p WHERE p.oid IN (to_regprocedure('public.record_whatsapp_sales_message(jsonb)'),to_regprocedure('public.record_whatsapp_sales_history(jsonb)'))),false)"
         }
       ]
     }

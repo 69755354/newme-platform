@@ -121,6 +121,7 @@ Contract phase — these twenty-six files, in order, pushed only after §4 step 
 20261126000300_s46_quotation_value_currency_and_lock.sql
 20261213100000_s54_whatsapp_ad_id_without_click.sql
 20261229100000_whatsapp_sales_channels.sql
+20261229200000_whatsapp_sales_internal_text.sql
 ```
 
 ### How the split is executed: a manifest, not a moved file
@@ -1047,7 +1048,7 @@ select count(*) from supabase_migrations.schema_migrations
 -- which allows the CAPI delivery event without enabling automatic replay
 select version from supabase_migrations.schema_migrations
  order by version desc limit 1;
--- expect 20261229100000
+-- expect 20261229200000
 ```
 
 `sudo /usr/local/sbin/newme-deploy db-transition <release-sha>

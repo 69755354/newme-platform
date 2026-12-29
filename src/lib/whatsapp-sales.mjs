@@ -89,7 +89,7 @@ export function extractWhatsAppSalesEvents(payload, salesChannels, now = Date.no
 
 /**
  * Write sales events one by one through the single writer. `internalKeys` is the set of staff / personal phone keys (the
- * route passes the server list plus profile phones): their text is never stored. Each event gets one retry; a failure is
+ * route passes the server list plus profile phones): their conversations are flagged internal (text is kept). Each event gets one retry; a failure is
  * counted, never thrown, so the caller decides what to answer. Idempotent: a replayed message is a `duplicate`.
  */
 export async function recordWhatsAppSalesEvents(db, events, { internalKeys, normalizeKey } = {}) {
@@ -97,8 +97,9 @@ export async function recordWhatsAppSalesEvents(db, events, { internalKeys, norm
   for (const original of events) {
     const key = normalizeKey ? normalizeKey(original?.customer_phone) : null;
     const internal = Boolean(key && internalKeys?.has(key));
-    // Text never leaves this function for a staff phone (the database drops it again as a second line of defence).
-    const event = internal ? { ...original, body: null, body_kind: "other", internal: true } : { ...original, internal: false };
+    // A staff phone's text is kept like any other message (company records); the flag only keeps the conversation out of
+    // lead linking and the waiting view.
+    const event = { ...original, internal };
     let done = false;
     for (let attempt = 0; attempt < 2 && !done; attempt++) {
       try {
@@ -176,8 +177,7 @@ export function extractWhatsAppSalesHistory(payload, salesChannels, now = Date.n
 }
 
 /**
- * Write parsed sales history through record_whatsapp_sales_history in batches of 500. Staff phones lose their text before
- * the call. A batch gets one retry; a failed batch is counted (the route answers 503 so Meta re-sends; the writer is
+ * Write parsed sales history through record_whatsapp_sales_history in batches of 500. Staff phones are flagged internal (text kept). A batch gets one retry; a failed batch is counted (the route answers 503 so Meta re-sends; the writer is
  * idempotent, so already stored rows are `duplicate`).
  */
 export async function recordWhatsAppSalesHistory(db, messages, { internalKeys, normalizeKey } = {}) {
@@ -186,7 +186,7 @@ export async function recordWhatsAppSalesHistory(db, messages, { internalKeys, n
     const batch = messages.slice(i, i + SALES_HISTORY_BATCH).map((original) => {
       const key = normalizeKey ? normalizeKey(original?.customer_phone) : null;
       const internal = Boolean(key && internalKeys?.has(key));
-      return internal ? { ...original, body: null, body_kind: "other", internal: true } : { ...original, internal: false };
+      return { ...original, internal };
     });
     let done = false;
     for (let attempt = 0; attempt < 2 && !done; attempt++) {

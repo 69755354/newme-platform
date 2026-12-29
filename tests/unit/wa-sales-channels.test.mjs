@@ -235,15 +235,15 @@ test("replayed delivery: the sales writer sees duplicates, nothing is stored twi
   assert.equal(calls.salesRpc.length, 4);
 });
 
-test("a sales failure never replays intake: pure sales delivery answers 503 (retry is safe), mixed delivery answers 200 and logs by code", async () => {
+test("a sales failure always answers 503, also in a mixed delivery, so Meta re-sends; the retry stores the sales message", async () => {
   logs.length = 0;
   const failing = makeAdmin({ channels: [intake, sales], failSales: true });
   const salesOnly = body(entry(sales, [inboundChange(sales, [inMsg("wamid.s1", "x")])]));
   assert.equal((await post(failing.admin, salesOnly)).status, 503);
   assert.equal(failing.calls.intakeRpc.length, 0);
   const mixedFail = makeAdmin({ channels: [intake, sales], failSales: true });
-  assert.equal((await post(mixedFail.admin, mixed())).status, 200);
-  assert.equal(mixedFail.calls.intakeRpc.length, 1, "intake written once, not repeated");
+  assert.equal((await post(mixedFail.admin, mixed())).status, 503);
+  assert.equal(mixedFail.calls.intakeRpc.length, 1, "intake was written before the sales failure");
   assert.ok(logs.some(([level, code]) => level === "error" && code === "sales_event_write_failed"));
   assert.equal(JSON.stringify(logs).includes("asking the salesperson"), false);
 });
@@ -498,15 +498,15 @@ test("route: intake history is exactly as before with a sales channel configured
   for (const channels of [[intake, sales], [sales, intake]]) assert.deepEqual(await run(channels), base);
 });
 
-test("route: failed sales history batch answers 503 when the delivery has no intake events, 200 plus a code when it does", async () => {
+test("route: failed sales history batch always answers 503, also when the delivery carries a live intake message (history is one-time)", async () => {
   logs.length = 0;
   const f = makeAdmin({ channels: [intake, sales], failSalesHistory: true });
   assert.equal((await post(f.admin, salesHistoryDelivery(2))).status, 503);
   assert.ok(logs.some(([level, code]) => level === "error" && code === "sales_history_write_failed"));
   const g = makeAdmin({ channels: [intake, sales], failSalesHistory: true });
   const withIntake = body(entry(intake, [inboundChange(intake, [inMsg("wamid.i1", "to company")])]), ...salesHistoryDelivery(2).entry);
-  assert.equal((await post(g.admin, withIntake)).status, 200);
-  assert.equal(g.calls.intakeRpc.length, 1, "intake written once");
+  assert.equal((await post(g.admin, withIntake)).status, 503);
+  assert.equal(g.calls.intakeRpc.length, 1, "intake was written before the history failure");
   const ok = makeAdmin({ channels: [intake, sales] });
   assert.equal((await post(ok.admin, salesHistoryDelivery(2))).status, 200);
 });

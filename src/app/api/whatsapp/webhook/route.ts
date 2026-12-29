@@ -100,13 +100,11 @@ export async function POST(request: Request) {
     // makes Meta retry the whole delivery, so no ad lead is lost. Ids, times and the text of text messages are
     // stored (S21), plus a voice note's media id until it is converted to text and a customer file's media id, name and caption; media links and ad body text never are.
     let adFailed = false;
-    let intakeEventCount = events.length;
     if (adLeadsEnabled()) {
       try {
         const adEvents = extractWhatsAppAdEvents(payload, intakeChannels, writeTime)
           .filter(event => isWhatsAppEventFresh(Date.parse(event.occurred_at), writeTime))
           .map(event => (pilotFailed ? { ...event, body: null, media_id: undefined, media_body: undefined } : event));
-        intakeEventCount += adEvents.length;
         if (adEvents.length) {
           const summary = await recordWhatsAppAdEvents(supabaseAdmin, adEvents, { createOrganic: organicLeadsEnabled() });
           adFailed = summary.failed > 0;
@@ -119,24 +117,20 @@ export async function POST(request: Request) {
     if (pilotFailed) return reply({ error: "event_write_failed" }, 503);
     // Salesperson numbers: own tables, existing lead linked by phone, nothing else (no lead, no dispatch notice, no Meta event,
     // no reply, no follow-up monitor). Runs after the intake path has succeeded, so an intake failure still answers 503 first
-    // and the retry carries both. A failure here answers 503 (Meta re-sends; the writer is idempotent) only when this
-    // delivery had no intake events, so an intake event is never replayed because of a sales failure; in a mixed delivery
-    // the failure is logged by code only.
+    // and the retry carries both. A failure here answers 503 at the end, also in a mixed delivery: Meta re-sends the
+    // whole body and every writer, intake included, is idempotent. Answering 200 would lose the sales message for good.
+    let salesEventFailed = false;
     if (split.sales.length && salesChannelsEnabled()) {
-      let salesFailed = false;
       try {
         const salesEvents = extractWhatsAppSalesEvents(payload, split.sales as PilotChannel[], writeTime)
           .filter(event => isWhatsAppEventFresh(Date.parse(event.occurred_at), writeTime));
-        if (salesEvents.length) salesFailed = (await recordSalesEventsForRoute(supabaseAdmin, salesEvents)).failed > 0;
-      } catch { salesFailed = true; }
-      if (salesFailed) {
-        logger.error({ operation: "whatsapp_webhook", code: "sales_event_write_failed" }, "salesperson whatsapp message not stored");
-        if (intakeEventCount === 0) return reply({ error: "sales_event_write_failed" }, 503);
-      }
+        if (salesEvents.length) salesEventFailed = (await recordSalesEventsForRoute(supabaseAdmin, salesEvents)).failed > 0;
+      } catch { salesEventFailed = true; }
+      if (salesEventFailed) logger.error({ operation: "whatsapp_webhook", code: "sales_event_write_failed" }, "salesperson whatsapp message not stored");
     }
     // History of salesperson numbers goes ONLY to the sales history writer (never to the intake history writer) and its
-    // phone contacts are not stored at all. A failed batch answers 503 (after the intake history below has run) when this
-    // delivery had no intake events, so Meta re-sends; the writer is idempotent. Logs carry codes and counts only.
+    // phone contacts are not stored at all. A failed batch always answers 503 (after the intake history below has run)
+    // so Meta re-sends: history can be requested only once per number. The writer is idempotent. Logs: codes and counts only.
     let salesHistoryFailed = false;
     if (split.sales.length && salesChannelsEnabled() && historySyncEnabled() && hasHistorySyncFields(payload)) {
       try {
@@ -163,7 +157,8 @@ export async function POST(request: Request) {
         }
       } catch { return reply({ error: "history_write_failed" }, 503); }
     }
-    if (salesHistoryFailed && intakeEventCount === 0) return reply({ error: "sales_history_write_failed" }, 503);
+    if (salesHistoryFailed) return reply({ error: "sales_history_write_failed" }, 503);
+    if (salesEventFailed) return reply({ error: "sales_event_write_failed" }, 503);
     return reply({ received: true });
   } catch {
     // Do not log raw bodies, customer identifiers, secrets or database errors.

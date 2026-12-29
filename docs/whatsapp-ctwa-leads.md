@@ -21,3 +21,12 @@ A customer who taps a Meta "click to WhatsApp" ad and writes to the company numb
 
 ## 内部号码排除（S45）
 环境变量 `NEWME_WA_INTERNAL_NUMBERS`：逗号分隔的 E.164 号码（例如 `+971500000000,+971500000001`），填员工号和私人号。留空或不设 = 完全不变（默认）。命中的号码：聊天照常保存，但不会新建线索、不带广告点击编号（因此不产生 Meta 事件）；若该号码此前已有未归档线索，聊天仍会挂到那条线索上。改值后需重启应用生效。
+
+## Salesperson numbers (purpose `sales`)
+Stored only in `whatsapp_sales_conversations` / `whatsapp_sales_messages`; never a lead, notification, Meta event or reply.
+
+- **Before any application rollback to a release without this feature, set every `sales` channel to `enabled = false`.** The
+  older application treats an enabled `sales` row as intake and would create leads and Meta events from staff chats.
+- Chat history can be requested from Meta once per number, within 24 h of onboarding. First register and enable the channel,
+  send one live message and confirm its row; only then request the history.
+- Off: `enabled = false` on the channel (no restart) or `WHATSAPP_SALES_CHANNELS_ENABLED=false`.

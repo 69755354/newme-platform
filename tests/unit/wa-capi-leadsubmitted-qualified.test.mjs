@@ -4,6 +4,12 @@ import { decideLeadSubmitted, evaluateLeadQualification, hasExplicitProjectNeed,
 import { messageBody, messageBodyKind } from "../../src/lib/whatsapp-ctwa.mjs";
 import { sendWhatsAppCapiEvents } from "../../scripts/whatsapp-capi-send.mjs";
 
+// Since 12-28 the sender's default rule is "an ad conversation is sent unless clearly invalid" (tests at the end of
+// this file). Everything before them exercises the rule of 12-22, which stays in the code
+// behind WA_CAPI_LEADSUBMITTED_RULE=qualified_only as the way back, and whose reading of the customer's words still names the reason.
+const QUALIFIED_ONLY = { WA_CAPI_LEADSUBMITTED_RULE: "qualified_only" };
+const sendQualifiedOnly = (db, options = {}) => sendWhatsAppCapiEvents(db, { ...options, env: { ...QUALIFIED_ONLY, ...(options.env || {}) } });
+
 const PREFILL = "Hi, I want to know more about a KNX smart home for my villa (Ref K2)";
 const first = { direction: "inbound", message_type: "text", body: PREFILL };
 const stage = (body = "Under construction (can wire) [stage_construction]") => ({ direction: "inbound", message_type: "interactive", body });
@@ -203,7 +209,7 @@ const msg = (at, message_type, body = null, direction = "inbound") => ({ id: `m$
 function scenario(initial = [msg(NOW - 60_000, "text", NEW_PREFILL)]) {
   const db = memoryDb({ events: [ev()], messages: [...initial] });
   const sent = [];
-  const run = (at) => sendWhatsAppCapiEvents(db, { execute: true, send: async (p) => { sent.push(p); }, clock: () => at });
+  const run = (at) => sendQualifiedOnly(db, { execute: true, send: async (p) => { sent.push(p); }, clock: () => at });
   const say = (at, type, body) => db.tables.whatsapp_message_events.push(msg(at, type, body));
   // Sales feedback as it reaches the OS row: the rating (OS page or the sheets' "Lead quality" dropdown through the drive sync), a stage, a quotation amount.
   const sales = (fields) => Object.assign(db.tables.leads[0], fields);
@@ -312,7 +318,7 @@ test("sender: qualifying on day 6 is still sent", async () => {
 test("sender: a failed message read holds the event, even past 7 days (no send, no parking)", async () => {
   const db = memoryDb({ events: [ev()], messages: [msg(NOW, "image")], failMessages: true });
   const sent = [];
-  const summary = await sendWhatsAppCapiEvents(db, { execute: true, send: async (p) => { sent.push(p); }, clock: () => NOW + 9 * 86400_000 });
+  const summary = await sendQualifiedOnly(db, { execute: true, send: async (p) => { sent.push(p); }, clock: () => NOW + 9 * 86400_000 });
   assert.equal(summary.held_unqualified, 1); assert.equal(sent.length, 0); assert.equal(db.updates.length, 0);
 });
 test("sender: a sales rating alone releases LeadSubmitted; the default rating does not", async () => {
@@ -326,7 +332,7 @@ test("sender: a sales rating alone releases LeadSubmitted; the default rating do
 });
 test("sender: dry run never writes", async () => {
   const db = memoryDb({ events: [ev({ created_at: new Date(NOW - 8 * 86400_000).toISOString() })], messages: [msg(NOW, "text", NEW_PREFILL)] });
-  const summary = await sendWhatsAppCapiEvents(db, { clock: () => NOW });
+  const summary = await sendQualifiedOnly(db, { clock: () => NOW });
   assert.equal(summary.skipped_unqualified, 1); assert.equal(db.updates.length, 0);
 });
 test("sender: QualifiedLead and Purchase behave as before even with an empty conversation, and held events do not use up the batch", async () => {
@@ -334,12 +340,12 @@ test("sender: QualifiedLead and Purchase behave as before even with an empty con
   // Sam 12-22: a QualifiedLead event for the SAME lead now releases its LeadSubmitted (sales feedback first), so the other events here
   // belong to another lead; the same-lead case is asserted right below.
   const db = memoryDb({ events: [ev(), ev({ id: "e2", lead_id: "l2", event_name: "QualifiedLead" }), ev({ id: "e3", lead_id: "l2", event_name: "Purchase", value: "100", currency: "AED" })], messages: [] });
-  const s = await sendWhatsAppCapiEvents(db, { execute: true, limit: 2, send: async (p) => { sent.push(p); }, clock: () => NOW });
+  const s = await sendQualifiedOnly(db, { execute: true, limit: 2, send: async (p) => { sent.push(p); }, clock: () => NOW });
   assert.equal(s.delivered, 2); assert.equal(s.held_unqualified, 1);
   assert.deepEqual(sent.map((p) => p.data[0].event_name).sort(), ["Purchase", "QualifiedLead"]);
   const same = memoryDb({ events: [ev(), ev({ id: "e2", event_name: "QualifiedLead" })], messages: [] });
   const both = [];
-  const r = await sendWhatsAppCapiEvents(same, { execute: true, send: async (p) => { both.push(p); }, clock: () => NOW });
+  const r = await sendQualifiedOnly(same, { execute: true, send: async (p) => { both.push(p); }, clock: () => NOW });
   assert.equal(r.delivered, 2); assert.equal(r.sales_valid, 1); assert.equal(r.held_unqualified, 0);
   assert.deepEqual(both.map((p) => p.data[0].event_name).sort(), ["LeadSubmitted", "QualifiedLead"]);
 });
@@ -566,7 +572,7 @@ test("sales first: an explicit rating wins over the softer signs; the latest fee
   assert.deepEqual(decideLeadSubmitted({ sales: { verdict: "invalid" }, qualification: { qualified: true, reason: "project_need" } }), { send: false, reason: "sales_invalid" });
   assert.deepEqual(decideLeadSubmitted({ sales: { verdict: "valid" }, qualification: { qualified: false, reason: "none" } }), { send: true, reason: "sales_valid" });
   assert.deepEqual(decideLeadSubmitted({ sales: { verdict: "none" }, qualification: { qualified: true, reason: "stage_and_text" } }), { send: true, reason: "stage_and_text" });
-  assert.deepEqual(decideLeadSubmitted({}), { send: false, reason: "none" });
+  assert.deepEqual(decideLeadSubmitted({ qualifiedOnly: true }), { send: false, reason: "none" });
   // invalid first, corrected to valid before it was parked -> 1; valid corrected to invalid before the next run -> 0
   assert.equal(await sentCount([INVALID, VALID]), 1);
   assert.equal(await sentCount([INVALID, STAGE, ["text", "JVC"], VALID, INVALID]), 1);
@@ -592,7 +598,7 @@ test("sender: a failed read of the lead or of the QualifiedLead events holds the
   const db = memoryDb({ events: [ev()], messages: [msg(NOW, "interactive", STAGE[1]), msg(NOW + MIN, "text", "JVC")], failLeads: true });
   const sent = [];
   for (const at of [NOW + 5 * MIN, NOW + 9 * 86400_000]) {
-    const held = await sendWhatsAppCapiEvents(db, { execute: true, send: async (p) => { sent.push(p); }, clock: () => at });
+    const held = await sendQualifiedOnly(db, { execute: true, send: async (p) => { sent.push(p); }, clock: () => at });
     assert.equal(held.held_unqualified, 1);
   }
   assert.equal(sent.length, 0); assert.equal(db.updates.length, 0);
@@ -605,7 +611,7 @@ test("sender: a failed read of the lead or of the QualifiedLead events holds the
   assert.equal(none.db.reads.includes("whatsapp_message_events"), true);
   // a dry run counts the release but writes and sends nothing
   const dry = scenario(); dry.sales({ quality: "good" });
-  const summary = await sendWhatsAppCapiEvents(dry.db, { execute: false, clock: () => NOW + 5 * MIN });
+  const summary = await sendQualifiedOnly(dry.db, { execute: false, clock: () => NOW + 5 * MIN });
   assert.equal(summary.sales_valid, 1); assert.equal(summary.examined, 1); assert.equal(dry.db.updates.length, 0);
 });
 test("an attachment never qualifies without sales feedback, whatever surrounds it; other media types neither", async () => {
@@ -823,7 +829,7 @@ test("sender (white-box review): past the click-time window nothing is sent or l
   // an event whose earlier send failed, sales say invalid: held, then parked on day 7 as pending with the reason (6); no exhausted alert
   const db = memoryDb({ events: [ev({ status: "failed", attempts: 2 })], messages: [] });
   db.tables.leads[0].quality = "fake";
-  const run = (at) => sendWhatsAppCapiEvents(db, { execute: true, send: async () => { throw new Error("must not send"); }, clock: () => at });
+  const run = (at) => sendQualifiedOnly(db, { execute: true, send: async () => { throw new Error("must not send"); }, clock: () => at });
   assert.equal((await run(NOW + 5 * MIN)).held_sales_invalid, 1);
   const parked = await run(NOW + 8 * 86400_000);
   assert.equal(parked.skipped_sales_invalid, 1); assert.equal(db.tables.whatsapp_capi_events[0].status, "pending"); assert.equal(db.tables.whatsapp_capi_events[0].attempts, 6);
@@ -833,11 +839,11 @@ test("sender (white-box review): past the click-time window nothing is sent or l
   for (const quality of ["poor", "fake", "job_seeker", "duplicate"]) {
     const q2 = memoryDb({ events: [ev({ event_name: "QualifiedLead" })], messages: [] });
     q2.tables.leads[0].quality = quality; const out = [];
-    const s2 = await sendWhatsAppCapiEvents(q2, { execute: true, send: async (p) => { out.push(p); }, clock: () => NOW });
+    const s2 = await sendQualifiedOnly(q2, { execute: true, send: async (p) => { out.push(p); }, clock: () => NOW });
     assert.equal(s2.skipped_rated_bad, 1, quality); assert.equal(out.length, 0, quality);
   }
   const unread = memoryDb({ events: [ev({ event_name: "QualifiedLead" })], messages: [], failLeads: true }); const out = [];
-  const s3 = await sendWhatsAppCapiEvents(unread, { execute: true, send: async (p) => { out.push(p); }, clock: () => NOW });
+  const s3 = await sendQualifiedOnly(unread, { execute: true, send: async (p) => { out.push(p); }, clock: () => NOW });
   assert.equal(s3.busy, 1); assert.equal(out.length, 0);
 });
 test("review of #639: requests with 'your', questions about our experience, a need still governed by a refusal, a stale sending row", async () => {
@@ -853,13 +859,13 @@ test("review of #639: requests with 'your', questions about our experience, a ne
   }
   // a row left in "sending" by a run that stopped: parked once past 7 days and the lease is over; an active lease is left alone
   const db = memoryDb({ events: [ev({ status: "sending", attempts: 1, lease_id: "x", lease_until: new Date(NOW + MIN).toISOString() })], messages: [] });
-  const run = (at) => sendWhatsAppCapiEvents(db, { execute: true, send: async () => { throw new Error("must not send"); }, clock: () => at });
+  const run = (at) => sendQualifiedOnly(db, { execute: true, send: async () => { throw new Error("must not send"); }, clock: () => at });
   assert.equal((await run(NOW + 30_000)).held_unqualified, 1); assert.equal(db.tables.whatsapp_capi_events[0].status, "sending");
   assert.equal((await run(NOW + 8 * 86400_000)).skipped_unqualified, 1);
   assert.equal(db.tables.whatsapp_capi_events[0].status, "pending"); assert.equal(db.tables.whatsapp_capi_events[0].attempts, 5);
   // QualifiedLead of a lead whose stage sales marked fake (rating still the default) waits like its LeadSubmitted
   const q2 = memoryDb({ events: [ev({ event_name: "QualifiedLead" })], messages: [] }); q2.tables.leads[0].stage = "fake"; const out = [];
-  const r = await sendWhatsAppCapiEvents(q2, { execute: true, send: async (p) => { out.push(p); }, clock: () => NOW });
+  const r = await sendQualifiedOnly(q2, { execute: true, send: async (p) => { out.push(p); }, clock: () => NOW });
   assert.equal(r.skipped_rated_bad, 1); assert.equal(out.length, 0);
 });
 test("second corpus (97 conversations written by a parallel review): Gulf and Egyptian words for the structure stage and 'still on the plan'; an Arabic supplier's pitch", async () => {
@@ -945,4 +951,114 @@ test("retest 12-22: more ways to take an enquiry back; what must not count as on
     ["[stage_construction]", "JVC", "please ignore the last photo"],
     ["[stage_construction]", "Al Barsha. Full wired KNX for the whole villa, and also just one smart lock for the gate"],
   ]) assert.equal(judge(bodies), true, bodies.join(" / "));
+});
+
+// ---- Sam 12-28: an ad conversation with a click id is sent on the next run; only a clearly invalid lead is held back. ----
+// These run the sender with its default rule (no WA_CAPI_LEADSUBMITTED_RULE).
+function looseScenario({ events = [ev()], messages = [msg(NOW - 60_000, "text", NEW_PREFILL)], lead = {}, options = {} } = {}) {
+  const db = memoryDb({ events, messages: [...messages] });
+  Object.assign(db.tables.leads[0], lead);
+  const sent = [];
+  const run = (at, more = {}) => sendWhatsAppCapiEvents(db, { execute: true, send: async (p) => { sent.push(p); }, clock: () => at, env: {}, ...options, ...more });
+  return { db, sent, run, say: (at, type, body) => db.tables.whatsapp_message_events.push(msg(at, type, body)), sales: (fields) => Object.assign(db.tables.leads[0], fields), event: (i = 0) => db.tables.whatsapp_capi_events[i] };
+}
+test("12-28 rule, pure decision: sent unless sales said invalid or the words say not a customer; sales valid overrides the words", () => {
+  assert.deepEqual(decideLeadSubmitted({}), { send: true, reason: "ad_conversation" });
+  assert.deepEqual(decideLeadSubmitted({ sales: { verdict: "none" }, qualification: { qualified: false, reason: "none" } }), { send: true, reason: "ad_conversation" });
+  assert.deepEqual(decideLeadSubmitted({ sales: { verdict: "none" }, qualification: { qualified: true, reason: "project_need" } }), { send: true, reason: "project_need" });
+  assert.deepEqual(decideLeadSubmitted({ sales: { verdict: "none" }, qualification: { qualified: false, reason: "none", notCustomer: true } }), { send: false, reason: "not_a_customer" });
+  assert.deepEqual(decideLeadSubmitted({ sales: { verdict: "invalid" }, qualification: { qualified: true, reason: "project_need" } }), { send: false, reason: "sales_invalid" });
+  assert.deepEqual(decideLeadSubmitted({ sales: { verdict: "valid" }, qualification: { qualified: false, reason: "none", notCustomer: true } }), { send: true, reason: "sales_valid" });
+  assert.equal(q([first, text("Please find my CV, I am looking for a job in Dubai")]).notCustomer, true);
+  assert.equal(q([first, text("We are a manufacturer of smart switches, factory price")]).notCustomer, true);
+  assert.equal(q([first]).notCustomer, undefined);
+  assert.equal(q([first, text("How much?")]).notCustomer, undefined);
+});
+test("12-28 rule: only the pre-filled sentence -> sent on the first run, exactly once", async () => {
+  const s = looseScenario();
+  const summary = await s.run(NOW);
+  assert.equal(summary.delivered, 1); assert.equal(summary.released_ad_conversation, 1); assert.equal(summary.held_unqualified, 0); assert.equal(summary.errors, 0);
+  assert.equal(s.sent.length, 1); assert.equal(s.sent[0].data[0].event_name, "LeadSubmitted");
+  assert.equal(s.event().status, "delivered"); assert.equal(s.event().attempts, 1);
+  s.say(NOW + MIN, "text", "How much?"); s.sales({ quality: "poor" });
+  for (const at of [NOW + 5 * MIN, NOW + 10 * MIN, NOW + 86400_000]) assert.equal((await s.run(at)).delivered, 0);
+  assert.equal(s.sent.length, 1); // a sent event is never repeated and never taken back
+});
+test("12-28 rule: a conversation with no stored messages, an image only, or a refusal is still sent", async () => {
+  for (const messages of [[], [msg(NOW, "image")], [msg(NOW, "text", "I don't need a quotation")], [msg(NOW, "text", "Thank you")]]) {
+    const s = looseScenario({ messages });
+    assert.equal((await s.run(NOW + MIN)).delivered, 1);
+    assert.equal(s.sent.length, 1);
+  }
+});
+test("12-28 rule: sales said invalid before it was sent -> never sent; parked after 7 days with the sales mark", async () => {
+  for (const lead of [{ quality: "poor" }, { quality: "fake" }, { quality: "job_seeker" }, { quality: "duplicate" }, { stage: "fake" }]) {
+    const s = looseScenario({ lead, messages: [msg(NOW, "text", "My new villa needs wired KNX for the whole house, please quote")] });
+    const held = await s.run(NOW + MIN);
+    assert.equal(held.held_sales_invalid, 1, JSON.stringify(lead)); assert.equal(held.examined, 0); assert.equal(s.db.updates.length, 0);
+    const parked = await s.run(NOW + 7 * 86400_000 + MIN);
+    assert.equal(parked.skipped_sales_invalid, 1); assert.equal(s.event().status, "pending"); assert.equal(s.event().attempts, 6);
+    assert.equal(s.sent.length, 0);
+  }
+  // sales change their mind while it is still held -> released
+  const s = looseScenario({ lead: { quality: "poor" } });
+  assert.equal((await s.run(NOW)).held_sales_invalid, 1);
+  s.sales({ quality: "normal" });
+  const summary = await s.run(NOW + 5 * MIN);
+  assert.equal(summary.delivered, 1); assert.equal(summary.sales_valid, 1);
+});
+test("12-28 rule: the customer's own words say not a customer (job seeker, supplier, no project) -> held; sales valid releases it", async () => {
+  for (const body of ["Please find my CV, I am looking for a job in Dubai", "أبحث عن وظيفة في دبي", "We are a manufacturer of smart switches, factory price", "Sorry, sent by mistake"]) {
+    const s = looseScenario({ messages: [msg(NOW - MIN, "text", NEW_PREFILL), msg(NOW, "text", body)] });
+    const held = await s.run(NOW + MIN);
+    assert.equal(held.held_not_customer, 1, body); assert.equal(held.held_unqualified, 1); assert.equal(held.examined, 0); assert.equal(s.sent.length, 0);
+    const parked = await s.run(NOW + 7 * 86400_000 + MIN);
+    assert.equal(parked.skipped_unqualified, 1); assert.equal(s.event().attempts, 5); assert.equal(s.sent.length, 0);
+  }
+  const s = looseScenario({ messages: [msg(NOW, "text", "any jobs? I have 5 years experience in KNX")] });
+  assert.equal((await s.run(NOW + MIN)).held_not_customer, 1);
+  s.sales({ quality: "good" });
+  assert.equal((await s.run(NOW + 6 * MIN)).delivered, 1);
+});
+test("12-28 rule: events held under the earlier rule go out on the first run while younger than 7 days; older ones are parked, parked ones stay parked", async () => {
+  const age = (days) => ({ created_at: new Date(NOW - days * 86400_000).toISOString(), event_time: Math.floor(NOW / 1000) - days * 86400 });
+  const events = [
+    ev({ id: "young", lead_id: "l1", ...age(1) }),
+    ev({ id: "six", lead_id: "l1", ...age(6.9) }),
+    ev({ id: "old", lead_id: "l1", ...age(7.1) }),
+    ev({ id: "parked5", lead_id: "l1", ...age(2), attempts: 5 }),
+    ev({ id: "parked6", lead_id: "l1", ...age(2), attempts: 6 }),
+    ev({ id: "retry", lead_id: "l1", ...age(1), status: "failed", attempts: 2 }),
+  ];
+  const s = looseScenario({ events });
+  const summary = await s.run(NOW);
+  assert.equal(summary.delivered, 3); assert.equal(summary.skipped_unqualified, 1); assert.equal(summary.errors, 0); assert.equal(summary.review_required, 0);
+  const state = Object.fromEntries(s.db.tables.whatsapp_capi_events.map((e) => [e.id, [e.status, e.attempts]]));
+  assert.deepEqual(state, { young: ["delivered", 1], six: ["delivered", 1], old: ["pending", 5], parked5: ["pending", 5], parked6: ["pending", 6], retry: ["delivered", 3] });
+  assert.equal(s.sent.length, 3);
+});
+test("12-28 rule: QualifiedLead and Purchase are untouched (poor-rated QualifiedLead still waits), held events do not use up the batch", async () => {
+  const bad = looseScenario({ lead: { quality: "poor" }, events: [ev(), ev({ id: "e2", event_name: "QualifiedLead" }), ev({ id: "e3", event_name: "Purchase", value: "100", currency: "AED" })] });
+  const r1 = await bad.run(NOW, { limit: 1 });
+  assert.equal(r1.held_sales_invalid, 1); assert.equal(r1.skipped_rated_bad, 1); assert.equal(r1.delivered, 1);
+  assert.deepEqual(bad.sent.map((p) => p.data[0].event_name), ["Purchase"]);
+  const ok = looseScenario({ events: [ev(), ev({ id: "e2", event_name: "QualifiedLead" }), ev({ id: "e3", event_name: "Purchase", value: "100", currency: "AED" })] });
+  const r2 = await ok.run(NOW);
+  assert.equal(r2.delivered, 3); assert.equal(r2.sales_valid, 1); // the QualifiedLead event itself is sales feedback
+  assert.deepEqual(ok.sent.map((p) => p.data[0].event_name).sort(), ["LeadSubmitted", "Purchase", "QualifiedLead"]);
+});
+test("12-28 rule: unreadable lead or messages -> held, nothing sent blind; dry run counts without writing; the switch brings the 12-22 rule back", async () => {
+  for (const fail of [{ failMessages: true }, { failLeads: true }]) {
+    const db = memoryDb({ events: [ev()], messages: [msg(NOW, "text", NEW_PREFILL)], ...fail });
+    const sent = [];
+    const summary = await sendWhatsAppCapiEvents(db, { execute: true, send: async (p) => { sent.push(p); }, clock: () => NOW, env: {} });
+    assert.equal(summary.held_unqualified, 1); assert.equal(sent.length, 0); assert.equal(db.updates.length, 0);
+  }
+  const dry = looseScenario();
+  const d = await dry.run(NOW, { execute: false });
+  assert.equal(d.mode, "dry_run"); assert.equal(d.examined, 1); assert.equal(d.released_ad_conversation, 1); assert.equal(dry.db.updates.length, 0); assert.equal(dry.sent.length, 0);
+  const back = looseScenario();
+  const b = await back.run(NOW, { env: { WA_CAPI_LEADSUBMITTED_RULE: "qualified_only" } });
+  assert.equal(b.held_unqualified, 1); assert.equal(back.sent.length, 0);
+  assert.equal((await back.run(NOW + 5 * MIN, { env: { WA_CAPI_LEADSUBMITTED_RULE: "something_else" } })).delivered, 1);
 });
